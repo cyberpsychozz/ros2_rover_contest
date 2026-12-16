@@ -7,9 +7,11 @@ from .track import clamp, wrap, world_points
 
 
 class Mission:
-    def __init__(self, track, mode='race'):
+    def __init__(self, track, mode='race', wait_for_green=True):
         self.track = track
         self.mode = mode
+        self.wait_for_green = bool(wait_for_green)
+        self.manual_start = False
         self.state = 'wait_start'
         self.progress = 0.0
         self.started_at = None
@@ -22,6 +24,9 @@ class Mission:
         self.frame_id = None
         self.failure = ''
         self.first_gate = None
+
+    def start_now(self):
+        self.manual_start = True
 
     def change(self, state):
         self.state = state
@@ -86,7 +91,7 @@ class Mission:
             return 0.0, 0.0
         self.observe(camera, pose, frame_id)
         if self.state == 'wait_start':
-            if self.mode == 'lane' or self.signal_frames >= 3:
+            if self.mode == 'lane' or not self.wait_for_green or self.manual_start or self.signal_frames >= 3:
                 self.started_at = now
                 self.change('to_brake' if self.mode == 'race' else 'lane_demo')
             return 0.0, 0.0

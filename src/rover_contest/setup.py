@@ -12,5 +12,10 @@ setup(
         ('share/rover_contest/launch', glob('launch/*.launch.py')),
         ('share/rover_contest/config', glob('config/*.yaml')),
     ],
-    entry_points={'console_scripts': ['race = rover_contest.race_node:main']},
+    entry_points={
+        'console_scripts': [
+            'race = rover_contest.race_node:main',
+            'mavlink_bridge = rover_contest.mavlink_bridge:main',
+        ]
+    },
 )
