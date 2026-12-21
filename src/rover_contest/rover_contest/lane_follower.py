@@ -75,35 +75,34 @@ class LaneDetector:
         y_norm = y * (480.0 / max(1, image_h))
         return float(clamp(6.2 * (y_norm - 226.0), 140.0, 620.0))
 
+    def masks(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return road, yellow and white uint8 masks for the supplied BGR region."""
+        roi_bgr = bgr
+        roi_hsv = cv.cvtColor(roi_bgr, cv.COLOR_BGR2HSV)
+        ch_h, ch_s, ch_v = cv.split(roi_hsv)
+        ch_b, _ch_g, ch_r = cv.split(roi_bgr)
+        road = (
+            (ch_h >= self.road_h_min) & (ch_h <= self.road_h_max)
+            & (ch_s >= self.road_s_min)
+            & (ch_v >= self.road_v_min) & (ch_v <= self.road_v_max)
+            & ((ch_b.astype(np.int16) - ch_r.astype(np.int16)) >= self.road_b_minus_r)
+        ).astype(np.uint8) * 255
+        road = cv.morphologyEx(road, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_RECT, (9, 3)))
+        yellow = (
+            (ch_h >= self.yellow_h_min) & (ch_h <= self.yellow_h_max)
+            & (ch_s >= self.yellow_s_min) & (ch_v >= self.yellow_v_min)
+            & (ch_r.astype(np.int16) > ch_b.astype(np.int16) + 10)
+        ).astype(np.uint8) * 255
+        white = ((ch_s <= self.white_s_max) & (ch_v >= self.white_v_min)).astype(np.uint8) * 255
+        return road, yellow, white
+
     def detect(self, bgr: np.ndarray) -> LaneDetection:
         h, w = bgr.shape[:2]
         y0 = max(0, min(h - 1, self.roi_y_start))
         y1 = max(y0 + 1, min(h, self.roi_y_end + 1))
 
         roi_bgr = bgr[y0:y1, :]
-        roi_hsv = cv.cvtColor(roi_bgr, cv.COLOR_BGR2HSV)
-        ch_h, ch_s, ch_v = cv.split(roi_hsv)
-        ch_b, _ch_g, ch_r = cv.split(roi_bgr)
-
-        road = (
-            (ch_h >= self.road_h_min)
-            & (ch_h <= self.road_h_max)
-            & (ch_s >= self.road_s_min)
-            & (ch_v >= self.road_v_min)
-            & (ch_v <= self.road_v_max)
-            & ((ch_b.astype(np.int16) - ch_r.astype(np.int16)) >= self.road_b_minus_r)
-        ).astype(np.uint8) * 255
-        open_k = cv.getStructuringElement(cv.MORPH_RECT, (9, 3))
-        road = cv.morphologyEx(road, cv.MORPH_OPEN, open_k)
-
-        yellow = (
-            (ch_h >= self.yellow_h_min)
-            & (ch_h <= self.yellow_h_max)
-            & (ch_s >= self.yellow_s_min)
-            & (ch_v >= self.yellow_v_min)
-            & (ch_r.astype(np.int16) > ch_b.astype(np.int16) + 10)
-        )
-        white = (ch_s <= self.white_s_max) & (ch_v >= self.white_v_min)
+        road, yellow, white = self.masks(roi_bgr)
 
         samples = []
         weighted_sum = 0.0
@@ -308,15 +307,11 @@ def main(args=None) -> None:
             self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.22).value)
             self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.65).value)
 
-            self.detector = LaneDetector(
-                roi_y_start=int(self.declare_parameter('roi_y_start', 278).value),
-                roi_y_end=int(self.declare_parameter('roi_y_end', 318).value),
-                roi_y_step=int(self.declare_parameter('roi_y_step', 10).value),
-                yellow_s_min=int(self.declare_parameter('yellow_s_min', 30).value),
-                white_s_max=int(self.declare_parameter('white_s_max', 75).value),
-                white_v_min=int(self.declare_parameter('white_v_min', 145).value),
-                target_offset_px=float(self.declare_parameter('target_offset_px', 0.0).value),
-            )
+            defaults = vars(LaneDetector())
+            self.detector = LaneDetector(**{
+                name: self.declare_parameter(name, value).value
+                for name, value in defaults.items()
+            })
             self.pid = PidController(
                 kp=float(self.declare_parameter('kp', 1.1).value),
                 ki=float(self.declare_parameter('ki', 0.0).value),

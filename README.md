@@ -4,5 +4,6 @@
 
 - [Сборка, запуск и проверка](docs/simulation.md)
 - [Запуск на реальном роботе](docs/real-robot.md)
+- [Подбор порогов линий](docs/lane-tuning.md)
 - [Устройство проекта и перенос на робота](docs/architecture.md)
 - [Результаты прогонов](docs/results.md)

@@ -13,6 +13,7 @@ def _create_nodes(context):
     kp = float(LaunchConfiguration('kp').perform(context))
     ki = float(LaunchConfiguration('ki').perform(context))
     kd = float(LaunchConfiguration('kd').perform(context))
+    detector_config = LaunchConfiguration('detector_config').perform(context)
     return [
         Node(
             package='rover_contest',
@@ -61,7 +62,7 @@ def _create_nodes(context):
                 'ki': ki,
                 'kd': kd,
                 'max_sensor_age_s': 1.5,
-            }],
+            }] + ([detector_config] if detector_config else []),
         ),
     ]
 
@@ -79,5 +80,6 @@ def generate_launch_description():
         DeclareLaunchArgument('kp', default_value='1.1'),
         DeclareLaunchArgument('ki', default_value='0.0'),
         DeclareLaunchArgument('kd', default_value='0.18'),
+        DeclareLaunchArgument('detector_config', default_value='', description='Threshold tuner ROS YAML file'),
         OpaqueFunction(function=_create_nodes),
     ])
