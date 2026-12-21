@@ -76,104 +76,109 @@ class LaneDetector:
         return float(clamp(6.2 * (y_norm - 226.0), 140.0, 620.0))
 
     def masks(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return road, yellow and white uint8 masks for the supplied BGR region."""
-        roi_bgr = bgr
-        roi_hsv = cv.cvtColor(roi_bgr, cv.COLOR_BGR2HSV)
+        """Return road, yellow and white uint8 (0/255) masks for the supplied BGR region."""
+        roi_hsv = cv.cvtColor(bgr, cv.COLOR_BGR2HSV)
         ch_h, ch_s, ch_v = cv.split(roi_hsv)
-        ch_b, _ch_g, ch_r = cv.split(roi_bgr)
+        ch_b, _ch_g, ch_r = cv.split(bgr)
+        rb = ch_r.astype(np.int16) - ch_b.astype(np.int16)
         road = (
             (ch_h >= self.road_h_min) & (ch_h <= self.road_h_max)
             & (ch_s >= self.road_s_min)
             & (ch_v >= self.road_v_min) & (ch_v <= self.road_v_max)
-            & ((ch_b.astype(np.int16) - ch_r.astype(np.int16)) >= self.road_b_minus_r)
+            & ((-rb) >= self.road_b_minus_r)
         ).astype(np.uint8) * 255
         road = cv.morphologyEx(road, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_RECT, (9, 3)))
         yellow = (
             (ch_h >= self.yellow_h_min) & (ch_h <= self.yellow_h_max)
             & (ch_s >= self.yellow_s_min) & (ch_v >= self.yellow_v_min)
-            & (ch_r.astype(np.int16) > ch_b.astype(np.int16) + 10)
+            & (rb >= 12)
         ).astype(np.uint8) * 255
-        white = ((ch_s <= self.white_s_max) & (ch_v >= self.white_v_min)).astype(np.uint8) * 255
+        white = (
+            (ch_s <= self.white_s_max) & (ch_v >= self.white_v_min)
+            & (rb <= 22) & (rb >= -25)
+        ).astype(np.uint8) * 255
         return road, yellow, white
 
-    def detect(self, bgr: np.ndarray) -> LaneDetection:
+    def detect(self, bgr: np.ndarray, prev_center_x: float | None = None) -> LaneDetection:
         h, w = bgr.shape[:2]
         y0 = max(0, min(h - 1, self.roi_y_start))
         y1 = max(y0 + 1, min(h, self.roi_y_end + 1))
 
         roi_bgr = bgr[y0:y1, :]
-        road, yellow, white = self.masks(roi_bgr)
+        _road_mask, yellow_u8, white_u8 = self.masks(roi_bgr)
+        yellow = yellow_u8 > 0
+        bright_neutral = white_u8 > 0
+        is_road = ~bright_neutral & ~yellow
 
         samples = []
         weighted_sum = 0.0
         total_weight = 0.0
         both_edges_rows = 0
+        ref_x = (0.5 * w + self.target_offset_px) if prev_center_x is None else float(prev_center_x)
 
         for y in range(y0, y1, self.roi_y_step):
             ry = y - y0
-            xs = np.flatnonzero(road[ry] > 0)
-            if len(xs) < self.min_road_run_px:
-                continue
-            # Bridge overhead-light glare inside the road mat without jumping to distant walls
-            splits = np.where(np.diff(xs) > self.max_gap_px)[0] + 1
-            runs = [r for r in np.split(xs, splits) if len(r) >= self.min_road_run_px]
-            if not runs:
-                continue
-            ref_x = 0.5 * w + self.target_offset_px
-            best = max(runs, key=lambda r: len(r) - 0.5 * abs(0.5 * (int(r[0]) + int(r[-1])) - ref_x))
-
-            left_edge = int(best[0])
-            right_edge = int(best[-1])
-            left_clipped = left_edge <= 2
-            right_clipped = right_edge >= w - 3
-
-            # Refine left edge with nearest yellow tape pixel
-            has_yellow = False
-            if not left_clipped:
-                s0 = max(0, left_edge - self.edge_search_px)
-                s1 = min(w, left_edge + 10)
-                yl = np.flatnonzero(yellow[ry, s0:s1])
-                if len(yl) > 0:
-                    left_edge = s0 + int(yl[-1])
-                    has_yellow = True
-
-            # Refine right edge with nearest white tape pixel
-            has_white = False
-            if not right_clipped:
-                s0 = max(0, right_edge - 10)
-                s1 = min(w, right_edge + self.edge_search_px)
-                wr = np.flatnonzero(white[ry, s0:s1])
-                if len(wr) > 0:
-                    right_edge = s0 + int(wr[0])
-                    has_white = True
-
             exp_w = self.expected_width_px(y, h)
-            width = right_edge - left_edge
-            if not left_clipped and not right_clipped and width >= 0.65 * exp_w:
-                mid = 0.5 * (left_edge + right_edge)
-                weight = 1.5
-                both_edges_rows += 1
-            elif not left_clipped and has_yellow and not has_white:
-                mid = left_edge + 0.5 * exp_w
+            road_row = is_road[ry]
+            bn_row = bright_neutral[ry]
+
+            # Left yellow tape: compact run (2..45 px) in left 60% with road pixels immediately to its right
+            # (rejects wide horizontal yellow braking bars and background walls/chairs).
+            y_xs = np.flatnonzero(yellow[ry, :int(w * 0.60)])
+            left_x = None
+            if len(y_xs) >= 2:
+                splits = np.where(np.diff(y_xs) > 4)[0] + 1
+                for run in reversed(np.split(y_xs, splits)):
+                    if 2 <= len(run) <= 45:
+                        rx_end = int(run[-1])
+                        if np.count_nonzero(road_row[rx_end + 1:min(w, rx_end + 16)]) >= 4:
+                            left_x = rx_end
+                            break
+
+            # Right white tape: transition from road-like pixel to sustained bright neutral
+            if left_x is not None:
+                r_start = max(int(left_x + 0.55 * exp_w), int(w * 0.45))
+            else:
+                r_start = int(w * 0.45)
+            r_start = min(r_start, max(1, w - 10))
+            right_x = None
+            for x in range(r_start, w - 6):
+                if road_row[x - 1] and np.count_nonzero(bn_row[x:x + 8]) >= 6:
+                    right_x = x
+                    break
+
+            has_yellow = left_x is not None
+            has_white = right_x is not None
+            if has_yellow and has_white:
+                width = right_x - left_x
+                if 0.60 * exp_w <= width <= 1.35 * exp_w:
+                    mid = 0.5 * (left_x + right_x)
+                    weight = 2.0
+                    both_edges_rows += 1
+                else:
+                    mid_y = left_x + 0.5 * exp_w
+                    mid_w = right_x - 0.5 * exp_w
+                    mid = mid_y if abs(mid_y - ref_x) <= abs(mid_w - ref_x) else mid_w
+                    weight = 1.0
+            elif has_yellow:
+                mid = left_x + 0.5 * exp_w
                 weight = 1.0
-            elif not right_clipped and has_white and not has_yellow:
-                mid = right_edge - 0.5 * exp_w
-                weight = 1.0
-            elif not left_clipped and right_clipped:
-                mid = left_edge + 0.5 * exp_w
-                weight = 1.0
-            elif not right_clipped and left_clipped:
-                mid = right_edge - 0.5 * exp_w
+            elif has_white:
+                mid = right_x - 0.5 * exp_w
                 weight = 1.0
             else:
                 continue
 
-            # Strongly emphasize farther (lookahead) rows to catch turns earlier
-            lookahead_bonus = 1.60 - 0.60 * (ry / max(1, y1 - y0))
+            # Reject physically impossible off-screen centers (e.g. glare/adjacent-lane jumps)
+            if not (0.05 * w <= mid <= 0.95 * w):
+                continue
+
+            # Slightly emphasize farther (lookahead) rows for smoother cornering
+            lookahead_bonus = 1.35 - 0.35 * (ry / max(1, y1 - y0))
             w_row = weight * lookahead_bonus
             weighted_sum += mid * w_row
             total_weight += w_row
-            samples.append((y, left_edge, right_edge, mid, has_yellow, has_white))
+            samples.append((y, left_x, right_x, mid, has_yellow, has_white))
 
         if total_weight <= 0.0:
             return LaneDetection(False, 0.0, None, 0, 0, samples)
@@ -191,8 +196,10 @@ class LaneDetector:
         cv.rectangle(vis, (0, self.roi_y_start), (w - 1, self.roi_y_end), (255, 180, 0), 1)
         cv.line(vis, (cx, self.roi_y_start - 10), (cx, self.roi_y_end + 10), (0, 0, 255), 1)
         for y, lx, rx, mid, has_y, has_w in det.samples:
-            cv.circle(vis, (lx, y), 3, (0, 255, 255) if has_y else (0, 165, 255), -1)
-            cv.circle(vis, (rx, y), 3, (255, 255, 255) if has_w else (180, 180, 180), -1)
+            if lx is not None:
+                cv.circle(vis, (lx, y), 3, (0, 255, 255) if has_y else (0, 165, 255), -1)
+            if rx is not None:
+                cv.circle(vis, (rx, y), 3, (255, 255, 255) if has_w else (180, 180, 180), -1)
             cv.circle(vis, (int(round(mid)), y), 4, (0, 255, 0), -1)
         text = f'valid={det.valid} err={det.error:+.3f} rows={det.rows_used} both={det.both_edges_rows}'
         cv.putText(vis, text, (10, 24), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0) if det.valid else (0, 0, 255), 2)
@@ -325,6 +332,7 @@ def main(args=None) -> None:
             self.cam_mono: float | None = None
             self.last_valid_mono: float | None = None
             self.last_ctrl_mono: float | None = None
+            self.prev_center_x: float | None = None
             self.last_det = LaneDetection(False, 0.0, None, 0, 0, [])
             self.last_report = 0.0
 
@@ -353,10 +361,21 @@ def main(args=None) -> None:
                 return
             now = monotonic()
             self.cam_mono = now
-            det = self.detector.detect(bgr)
+            det = self.detector.detect(bgr, prev_center_x=self.prev_center_x)
+            if det.valid and det.center_x is not None:
+                # Reject single-edge outlier jumps (> 115 px) unless lane has been stale > 0.4s
+                stale = self.last_valid_mono is None or (now - self.last_valid_mono) > 0.4
+                if self.prev_center_x is not None and not stale and det.both_edges_rows == 0 and abs(det.center_x - self.prev_center_x) > 115.0:
+                    det = LaneDetection(False, self.last_det.error, self.prev_center_x, det.rows_used, 0, det.samples)
+                else:
+                    smooth_cx = det.center_x if stale or self.prev_center_x is None else (0.65 * det.center_x + 0.35 * self.prev_center_x)
+                    self.prev_center_x = smooth_cx
+                    w = bgr.shape[1]
+                    target_x = 0.5 * w + self.detector.target_offset_px
+                    smooth_err = float(clamp((target_x - smooth_cx) / (0.5 * w), -1.0, 1.0))
+                    det = LaneDetection(True, smooth_err, float(smooth_cx), det.rows_used, det.both_edges_rows, det.samples)
+                    self.last_valid_mono = now
             self.last_det = det
-            if det.valid:
-                self.last_valid_mono = now
             if self.debug_pub.get_subscription_count() > 0:
                 vis = self.detector.annotate(bgr, det)
                 out = self.bridge.cv2_to_imgmsg(vis, encoding='bgr8')
