@@ -16,6 +16,7 @@ setup(
         'console_scripts': [
             'race = rover_contest.race_node:main',
             'mavlink_bridge = rover_contest.mavlink_bridge:main',
+            'lane_follower = rover_contest.lane_follower:main',
         ]
     },
 )
