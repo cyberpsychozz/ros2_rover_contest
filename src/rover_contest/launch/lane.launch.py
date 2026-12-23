@@ -13,6 +13,8 @@ def _create_nodes(context):
     kp = float(LaunchConfiguration('kp').perform(context))
     ki = float(LaunchConfiguration('ki').perform(context))
     kd = float(LaunchConfiguration('kd').perform(context))
+    avoid_obstacles = LaunchConfiguration('avoid_obstacles').perform(context).lower() == 'true'
+    enable_brake_stop = LaunchConfiguration('enable_brake_stop').perform(context).lower() == 'true'
     detector_config = LaunchConfiguration('detector_config').perform(context)
     return [
         Node(
@@ -61,6 +63,8 @@ def _create_nodes(context):
                 'kp': kp,
                 'ki': ki,
                 'kd': kd,
+                'avoid_obstacles': avoid_obstacles,
+                'enable_brake_stop': enable_brake_stop,
                 'max_sensor_age_s': 1.5,
             }] + ([detector_config] if detector_config else []),
         ),
@@ -74,12 +78,14 @@ def generate_launch_description():
         DeclareLaunchArgument('baudrate', default_value='57600'),
         DeclareLaunchArgument('launch_camera', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('video_device', default_value='/dev/video0'),
-        DeclareLaunchArgument('min_linear', default_value='0.05'),
-        DeclareLaunchArgument('max_linear', default_value='0.12'),
-        DeclareLaunchArgument('max_angular', default_value='0.45'),
-        DeclareLaunchArgument('kp', default_value='1.1'),
+        DeclareLaunchArgument('min_linear', default_value='0.04'),
+        DeclareLaunchArgument('max_linear', default_value='0.16'),
+        DeclareLaunchArgument('max_angular', default_value='0.62'),
+        DeclareLaunchArgument('kp', default_value='1.22'),
         DeclareLaunchArgument('ki', default_value='0.0'),
-        DeclareLaunchArgument('kd', default_value='0.18'),
+        DeclareLaunchArgument('kd', default_value='0.16'),
+        DeclareLaunchArgument('avoid_obstacles', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('enable_brake_stop', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('detector_config', default_value='', description='Threshold tuner ROS YAML file'),
         OpaqueFunction(function=_create_nodes),
     ])

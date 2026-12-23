@@ -21,7 +21,7 @@ CONTROLS = {
     'road_v_min': 255, 'road_v_max': 255, 'road_b_minus_r': 255,
     'yellow_h_min': 179, 'yellow_h_max': 179,
     'yellow_s_min': 255, 'yellow_v_min': 255,
-    'white_s_max': 255, 'white_v_min': 255,
+    'white_s_max': 255, 'white_v_min': 255, 'yellow_r_minus_b': 255,
 }
 WINDOW = 'Lane thresholds'
 

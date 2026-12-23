@@ -42,10 +42,10 @@ def draw_lidar_panel(
     cv.line(canvas, (cx, 10), (cx, height - 10), (50, 56, 66), 1)
     cv.line(canvas, (10, cy), (width - 10, cy), (50, 56, 66), 1)
 
-    # Forward stop zone from perception.blocked() (rough preview for v=0.12)
-    stop_x = 0.096 + 0.12 * 0.18 + (0.12 * 0.12) / 0.85
-    p1 = (int(cx - 0.107 * scale), int(cy - stop_x * scale))
-    p2 = (int(cx + 0.107 * scale), int(cy - 0.070 * scale))
+    # Forward stop zone matching lane_follower.is_stop_blocked() (stop_dist_m=0.24, half_width=0.105)
+    stop_x = 0.24
+    p1 = (int(cx - 0.105 * scale), int(cy - stop_x * scale))
+    p2 = (int(cx + 0.105 * scale), int(cy - 0.05 * scale))
     cv.rectangle(canvas, p1, p2, (0, 0, 255) if is_blocked else (0, 180, 90), 1)
 
     # Robot footprint box
@@ -62,7 +62,7 @@ def draw_lidar_panel(
             px = int(round(cx - y_m * scale))
             py = int(round(cy - x_m * scale))
             if 0 <= px < width and 0 <= py < height:
-                close = 0.070 < x_m < stop_x and abs(y_m) < 0.107
+                close = 0.05 < x_m < stop_x and abs(y_m) <= 0.105
                 cv.circle(canvas, (px, py), 3 if close else 2, (0, 60, 255) if close else (80, 255, 160), -1)
 
     cv.putText(canvas, 'LiDAR (up = forward)', (10, 22), cv.FONT_HERSHEY_SIMPLEX, 0.55, (220, 225, 235), 1)

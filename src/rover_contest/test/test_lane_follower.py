@@ -2,7 +2,13 @@ import math
 
 import numpy as np
 
-from rover_contest.lane_follower import LaneDetector, PidController, obstacle_avoid_bias
+from rover_contest.lane_follower import (
+    LaneDetector,
+    PidController,
+    detect_brake_zone,
+    is_stop_blocked,
+    obstacle_avoid_bias,
+)
 
 
 def _make_synthetic_road(left_x: int = 150, right_x: int = 490) -> np.ndarray:
@@ -78,3 +84,29 @@ def test_obstacle_avoid_bias():
     # Far obstacle outside lookahead -> no bias
     far_block = np.array([[1.20, 0.10], [1.22, 0.12]])
     assert obstacle_avoid_bias(far_block) == 0.0
+
+
+def test_detect_brake_zone():
+    det = LaneDetector()
+    # Blue road with no yellow bars -> False
+    normal = _make_synthetic_road(150, 490)
+    is_brake, frac = detect_brake_zone(det, normal)
+    assert not is_brake
+    assert frac < 0.05
+    # Horizontal yellow braking bars across lower-center band -> True
+    bars = normal.copy()
+    for y in range(330, 415, 22):
+        bars[y:y + 10, 150:490] = (90, 200, 235)
+    is_brake, frac = detect_brake_zone(det, bars)
+    assert is_brake
+    assert frac >= 0.12
+
+
+def test_is_stop_blocked():
+    assert not is_stop_blocked(np.empty((0, 2)))
+    # Barrier 0.28 m ahead of base_link (was missed by simulator's 0.13 m check!)
+    barrier = np.array([[0.28, -0.02], [0.29, 0.03]])
+    assert is_stop_blocked(barrier, stop_dist_m=0.35)
+    # Far obstacle should not trigger emergency stop
+    far = np.array([[0.60, 0.0], [0.62, 0.02]])
+    assert not is_stop_blocked(far, stop_dist_m=0.35)

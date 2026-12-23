@@ -42,12 +42,17 @@ class LaneDetector:
         yellow_h_max: int = 44,
         yellow_s_min: int = 30,
         yellow_v_min: int = 110,
-        white_s_max: int = 75,
-        white_v_min: int = 145,
+        white_s_max: int = 38,
+        white_v_min: int = 155,
+        white_min_dv: int = 30,
         min_road_run_px: int = 60,
         edge_search_px: int = 30,
         max_gap_px: int = 220,
         target_offset_px: float = 0.0,
+        yellow_r_minus_b: int = 12,
+        lane_width_k: float = 7.13,
+        lane_width_y0: float = 245.4,
+        use_width_prior: bool = True,
     ) -> None:
         self.roi_y_start = int(roi_y_start)
         self.roi_y_end = int(roi_y_end)
@@ -64,16 +69,24 @@ class LaneDetector:
         self.yellow_v_min = int(yellow_v_min)
         self.white_s_max = int(white_s_max)
         self.white_v_min = int(white_v_min)
+        self.white_min_dv = int(white_min_dv)
         self.min_road_run_px = int(min_road_run_px)
         self.edge_search_px = int(edge_search_px)
         self.max_gap_px = int(max_gap_px)
         self.target_offset_px = float(target_offset_px)
+        self.yellow_r_minus_b = int(yellow_r_minus_b)
+        self.lane_width_k = float(lane_width_k)
+        self.lane_width_y0 = float(lane_width_y0)
+        self.use_width_prior = bool(use_width_prior)
 
-    @staticmethod
-    def expected_width_px(y: int, image_h: int) -> float:
-        """Expected lane width in pixels for a 640x480 camera tilted onto the track."""
+    def expected_width_px(self, y: int, image_h: int) -> float:
+        """Lane width in pixels at image row y: width = k * (y - y0).
+
+        k and y0 were fitted on the recorded `hand_walk` lap (tools/auto_tune_lane.py)
+        and must be re-fitted if the camera is moved or re-tilted.
+        """
         y_norm = y * (480.0 / max(1, image_h))
-        return float(clamp(6.2 * (y_norm - 226.0), 140.0, 620.0))
+        return float(clamp(self.lane_width_k * (y_norm - self.lane_width_y0), 120.0, 620.0))
 
     def masks(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return road, yellow and white uint8 (0/255) masks for the supplied BGR region."""
@@ -91,11 +104,11 @@ class LaneDetector:
         yellow = (
             (ch_h >= self.yellow_h_min) & (ch_h <= self.yellow_h_max)
             & (ch_s >= self.yellow_s_min) & (ch_v >= self.yellow_v_min)
-            & (rb >= 12)
+            & (rb >= self.yellow_r_minus_b)
         ).astype(np.uint8) * 255
         white = (
             (ch_s <= self.white_s_max) & (ch_v >= self.white_v_min)
-            & (rb <= 22) & (rb >= -25)
+            & (rb <= 25) & (rb >= -25)
         ).astype(np.uint8) * 255
         return road, yellow, white
 
@@ -106,6 +119,7 @@ class LaneDetector:
 
         roi_bgr = bgr[y0:y1, :]
         _road_mask, yellow_u8, white_u8 = self.masks(roi_bgr)
+        v_channel = cv.cvtColor(roi_bgr, cv.COLOR_BGR2HSV)[:, :, 2].astype(np.int16)
         yellow = yellow_u8 > 0
         bright_neutral = white_u8 > 0
         is_road = ~bright_neutral & ~yellow
@@ -135,17 +149,29 @@ class LaneDetector:
                             left_x = rx_end
                             break
 
-            # Right white tape: transition from road-like pixel to sustained bright neutral
+            # Right white tape: FIRST (innermost) crisp road -> white jump inside the expected window.
+            # Using near[0] instead of argmin stops the edge from jumping past the thin black border
+            # onto the gray outside floor or barrier base; min_dv rejects soft lamp glare inside the lane.
             if left_x is not None:
-                r_start = max(int(left_x + 0.55 * exp_w), int(w * 0.45))
+                frac = 0.55 if self.use_width_prior else 0.75
+                r_start = max(int(left_x + frac * exp_w), int(w * 0.48))
             else:
-                r_start = int(w * 0.45)
-            r_start = min(r_start, max(1, w - 10))
+                r_start = int(w * 0.48)
+            r_start = min(r_start, max(6, w - 8))
+            xs = np.arange(max(6, r_start), w - 5)
             right_x = None
-            for x in range(r_start, w - 6):
-                if road_row[x - 1] and np.count_nonzero(bn_row[x:x + 8]) >= 6:
-                    right_x = x
-                    break
+            if len(xs):
+                csum = np.concatenate(([0], np.cumsum(bn_row, dtype=np.int32)))
+                v_row = v_channel[ry]
+                jump = (v_row[xs + 1] - v_row[xs - 6]) >= self.white_min_dv
+                cand = xs[road_row[xs - 1] & ((csum[xs + 5] - csum[xs]) >= 3) & jump]
+                if len(cand):
+                    if self.use_width_prior and left_x is not None:
+                        near = cand[(cand >= left_x + 0.55 * exp_w) & (cand <= left_x + 1.35 * exp_w)]
+                        if len(near):
+                            right_x = int(near[0])
+                    else:
+                        right_x = int(cand[0])
 
             has_yellow = left_x is not None
             has_white = right_x is not None
@@ -173,8 +199,8 @@ class LaneDetector:
             if not (0.05 * w <= mid <= 0.95 * w):
                 continue
 
-            # Slightly emphasize farther (lookahead) rows for smoother cornering
-            lookahead_bonus = 1.35 - 0.35 * (ry / max(1, y1 - y0))
+            # Emphasize farther (lookahead) rows gently so 90° turns are detected earlier without oscillation
+            lookahead_bonus = 1.75 - 0.75 * (ry / max(1, y1 - y0))
             w_row = weight * lookahead_bonus
             weighted_sum += mid * w_row
             total_weight += w_row
@@ -206,15 +232,32 @@ class LaneDetector:
         return vis
 
 
+def detect_brake_zone(detector: LaneDetector, bgr: np.ndarray, min_frac: float = 0.20) -> tuple[bool, float]:
+    """Return (is_brake_zone, yellow_fraction) for the lower-center band ahead of the bumper."""
+    h, w = bgr.shape[:2]
+    y0 = int(round(h * (320.0 / 480.0)))
+    y1 = int(round(h * (420.0 / 480.0)))
+    x0 = int(round(w * (140.0 / 640.0)))
+    x1 = int(round(w * (500.0 / 640.0)))
+    band = bgr[y0:y1, x0:x1]
+    if band.size == 0:
+        return False, 0.0
+    _, ymask, _ = detector.masks(band)
+    frac = float(np.count_nonzero(ymask)) / float(ymask.size)
+    return frac >= min_frac, frac
+
+
 def obstacle_avoid_bias(
     scan: np.ndarray,
-    lookahead_x: float = 0.65,
-    min_x: float = 0.12,
-    half_width: float = 0.18,
+    lookahead_x: float = 0.85,
+    min_x: float = 0.10,
+    half_width: float = 0.22,
+    prev_bias: float = 0.0,
 ) -> float:
     """Return lateral steering bias in [-1, 1] (+left, -right) to steer around a block ahead.
 
-    Returns 0.0 if no obstacle sits in the forward corridor.
+    Returns 0.0 if no obstacle sits in the forward corridor. Uses mild hysteresis against
+    `prev_bias` so a centered block does not flip the dodge direction left/right.
     """
     if scan.size == 0:
         return 0.0
@@ -224,14 +267,34 @@ def obstacle_avoid_bias(
         return 0.0
     pts_x = x[ahead]
     pts_y = y[ahead]
-    left_pts = np.count_nonzero(pts_y > 0.01)
-    right_pts = np.count_nonzero(pts_y < -0.01)
+    left_pts = int(np.count_nonzero(pts_y > 0.01))
+    right_pts = int(np.count_nonzero(pts_y < -0.01))
     if max(left_pts, right_pts) < 2:
         return 0.0
     nearest_x = float(np.min(pts_x))
     urgency = float(clamp((lookahead_x - nearest_x) / max(0.05, lookahead_x - min_x), 0.25, 1.0))
+    if abs(left_pts - right_pts) < 3 and abs(prev_bias) > 0.0:
+        return urgency if prev_bias > 0.0 else -urgency
     # More obstacle points on the left => steer RIGHT (negative bias), and vice versa.
     return -urgency if left_pts >= right_pts else urgency
+
+
+def is_stop_blocked(
+    scan: np.ndarray,
+    stop_dist_m: float = 0.24,
+    min_x: float = 0.05,
+    half_width: float = 0.105,
+    min_hits: int = 2,
+) -> bool:
+    """Real-robot forward stop check in base_link frame (LiDAR is at x=-0.130 m).
+
+    Gives generous braking margin compared to simulator perception.blocked() (~0.13 m).
+    """
+    if scan.size == 0:
+        return False
+    x, y = scan[:, 0], scan[:, 1]
+    swept = (x > min_x) & (x < stop_dist_m) & (np.abs(y) <= half_width)
+    return int(np.count_nonzero(swept)) >= min_hits
 
 
 class PidController:
@@ -304,15 +367,22 @@ def main(args=None) -> None:
         def __init__(self) -> None:
             super().__init__('lane_follower')
             self.cmd_frame_id = str(self.declare_parameter('cmd_frame_id', 'base_link').value)
-            self.max_linear = float(self.declare_parameter('max_linear', 0.12).value)
-            self.min_linear = float(self.declare_parameter('min_linear', 0.05).value)
-            self.max_angular = float(self.declare_parameter('max_angular', 0.45).value)
-            self.slow_factor = float(self.declare_parameter('slow_factor', 0.55).value)
+            self.max_linear = float(self.declare_parameter('max_linear', 0.16).value)
+            self.min_linear = float(self.declare_parameter('min_linear', 0.04).value)
+            self.max_angular = float(self.declare_parameter('max_angular', 0.62).value)
+            self.slow_factor = float(self.declare_parameter('slow_factor', 0.85).value)
             self.max_sensor_age_s = float(self.declare_parameter('max_sensor_age_s', 1.5).value)
-            self.lane_lost_timeout_s = float(self.declare_parameter('lane_lost_timeout_s', 0.6).value)
-            self.avoid_obstacles = bool(self.declare_parameter('avoid_obstacles', False).value)
-            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.22).value)
-            self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.65).value)
+            self.lane_lost_timeout_s = float(self.declare_parameter('lane_lost_timeout_s', 1.0).value)
+            self.avoid_obstacles = bool(self.declare_parameter('avoid_obstacles', True).value)
+            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.62).value)
+            self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.85).value)
+            self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.09).value)
+            self.stop_dist_m = float(self.declare_parameter('stop_dist_m', 0.24).value)
+            self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.105).value)
+            self.enable_brake_stop = bool(self.declare_parameter('enable_brake_stop', True).value)
+            self.brake_hold_s = float(self.declare_parameter('brake_hold_s', 1.5).value)
+            self.brake_yellow_frac = float(self.declare_parameter('brake_yellow_frac', 0.20).value)
+            self.brake_confirm_frames = int(self.declare_parameter('brake_confirm_frames', 3).value)
 
             defaults = vars(LaneDetector())
             self.detector = LaneDetector(**{
@@ -320,9 +390,9 @@ def main(args=None) -> None:
                 for name, value in defaults.items()
             })
             self.pid = PidController(
-                kp=float(self.declare_parameter('kp', 1.1).value),
+                kp=float(self.declare_parameter('kp', 1.22).value),
                 ki=float(self.declare_parameter('ki', 0.0).value),
-                kd=float(self.declare_parameter('kd', 0.18).value),
+                kd=float(self.declare_parameter('kd', 0.16).value),
                 limit=self.max_angular,
             )
 
@@ -334,6 +404,12 @@ def main(args=None) -> None:
             self.last_ctrl_mono: float | None = None
             self.prev_center_x: float | None = None
             self.last_det = LaneDetection(False, 0.0, None, 0, 0, [])
+            self.brake_state = 'armed' if self.enable_brake_stop else 'done'
+            self.brake_frames = 0
+            self.brake_since: float | None = None
+            self.last_brake_frac = 0.0
+            self.prev_avoid_bias = 0.0
+            self.control_enabled = False
             self.last_report = 0.0
 
             self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
@@ -342,11 +418,29 @@ def main(args=None) -> None:
 
             self.create_subscription(Image, '/camera/image_raw', self.on_image, qos_profile_sensor_data)
             self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+            self.create_subscription(String, '/mavlink/status', self.on_mavlink_status, 10)
             self.create_timer(0.05, self.tick)
             self.get_logger().info(
                 f'Lane follower started (ROI={self.detector.roi_y_start}..{self.detector.roi_y_end}, '
                 f'v={self.min_linear:.2f}..{self.max_linear:.2f}, max_w={self.max_angular:.2f})'
             )
+
+        def on_mavlink_status(self, msg: String) -> None:
+            try:
+                enabled = bool(json.loads(msg.data).get('enabled', False))
+            except Exception:
+                return
+            # Arm braking-zone stop fresh on every start; never consume it while disarmed/disabled!
+            if enabled and not self.control_enabled and self.enable_brake_stop:
+                self.brake_state = 'armed'
+                self.brake_frames = 0
+                self.brake_since = None
+                self.get_logger().info('Control enabled: braking-zone stop armed')
+            elif not enabled and self.control_enabled and self.enable_brake_stop:
+                self.brake_state = 'armed'
+                self.brake_frames = 0
+                self.brake_since = None
+            self.control_enabled = enabled
 
         def on_scan(self, msg: LaserScan) -> None:
             if msg.ranges and msg.angle_increment > 0 and not all(np.isnan(msg.ranges)):
@@ -361,6 +455,15 @@ def main(args=None) -> None:
                 return
             now = monotonic()
             self.cam_mono = now
+            if self.control_enabled and self.brake_state == 'armed':
+                is_brake, frac = detect_brake_zone(self.detector, bgr, min_frac=self.brake_yellow_frac)
+                self.last_brake_frac = frac
+                self.brake_frames = self.brake_frames + 1 if is_brake else 0
+                if self.brake_frames >= self.brake_confirm_frames:
+                    self.brake_state = 'holding'
+                    self.brake_since = now
+                    self.pid.reset()
+                    self.get_logger().info(f'Braking zone confirmed (yellow_frac={frac:.2f}); holding {self.brake_hold_s:.1f}s')
             det = self.detector.detect(bgr, prev_center_x=self.prev_center_x)
             if det.valid and det.center_x is not None:
                 # Reject single-edge outlier jumps (> 115 px) unless lane has been stale > 0.4s
@@ -406,22 +509,47 @@ def main(args=None) -> None:
             if not sensors_ok:
                 reason = 'waiting_for_fresh_sensors'
                 self.pid.reset()
+            elif self.brake_state == 'holding':
+                v = 0.0
+                w = 0.0
+                reason = 'brake_hold'
+                self.pid.reset()
+                if self.brake_since is not None and (now - self.brake_since) >= self.brake_hold_s:
+                    self.brake_state = 'done'
+                    self.get_logger().info('Braking hold complete; resuming lane keeping')
             elif self.last_valid_mono is None or (now - self.last_valid_mono) > self.lane_lost_timeout_s:
                 reason = 'lane_lost'
                 self.pid.reset()
             else:
                 dt = 0.05 if self.last_ctrl_mono is None else (now - self.last_ctrl_mono)
                 if self.avoid_obstacles:
-                    avoid_bias = obstacle_avoid_bias(self.scan, lookahead_x=self.avoid_lookahead_m)
+                    avoid_bias = obstacle_avoid_bias(
+                        self.scan,
+                        lookahead_x=self.avoid_lookahead_m,
+                        prev_bias=self.prev_avoid_bias,
+                    )
+                    self.prev_avoid_bias = avoid_bias
                 eff_error = float(clamp(self.last_det.error + self.avoid_gain * avoid_bias, -1.0, 1.0))
                 w = self.pid.step(eff_error, dt)
                 v = max(self.min_linear, self.max_linear * (1.0 - self.slow_factor * abs(eff_error)))
                 if abs(avoid_bias) > 0.0:
+                    v = min(v, self.avoid_speed_cap)
                     reason = 'avoiding_obstacle'
-                if blocked(self.scan, v):
-                    v = 0.0
-                    w = 0.0
-                    reason = 'obstacle'
+                if blocked(self.scan, v) or is_stop_blocked(
+                    self.scan,
+                    stop_dist_m=self.stop_dist_m,
+                    half_width=self.stop_half_width_m,
+                ):
+                    if self.avoid_obstacles and abs(avoid_bias) > 0.0:
+                        # Narrow roadwork block near bumper: pivot smoothly toward the free side
+                        # instead of freezing forever; a symmetric wide barrier still triggers stop.
+                        v = 0.0
+                        w = 0.42 if avoid_bias > 0.0 else -0.42
+                        reason = 'avoiding_pivot'
+                    else:
+                        v = 0.0
+                        w = 0.0
+                        reason = 'obstacle'
                     self.pid.reset()
             self.last_ctrl_mono = now
             self.publish_cmd(v, w)
@@ -436,6 +564,8 @@ def main(args=None) -> None:
                     'both': self.last_det.both_edges_rows,
                     'v': round(v, 3),
                     'w': round(w, 3),
+                    'brake_state': self.brake_state,
+                    'brake_frac': round(self.last_brake_frac, 3),
                     'ages_s': {'camera': cam_age, 'scan': scan_age},
                     'reason': reason,
                 }
