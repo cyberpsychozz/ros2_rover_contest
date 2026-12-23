@@ -251,7 +251,7 @@ def obstacle_avoid_bias(
     scan: np.ndarray,
     lookahead_x: float = 0.85,
     min_x: float = 0.10,
-    half_width: float = 0.22,
+    half_width: float = 0.24,
     prev_bias: float = 0.0,
 ) -> float:
     """Return lateral steering bias in [-1, 1] (+left, -right) to steer around a block ahead.
@@ -283,7 +283,7 @@ def is_stop_blocked(
     scan: np.ndarray,
     stop_dist_m: float = 0.24,
     min_x: float = 0.05,
-    half_width: float = 0.105,
+    half_width: float = 0.125,
     min_hits: int = 2,
 ) -> bool:
     """Real-robot forward stop check in base_link frame (LiDAR is at x=-0.130 m).
@@ -367,19 +367,20 @@ def main(args=None) -> None:
         def __init__(self) -> None:
             super().__init__('lane_follower')
             self.cmd_frame_id = str(self.declare_parameter('cmd_frame_id', 'base_link').value)
-            self.max_linear = float(self.declare_parameter('max_linear', 0.16).value)
+            self.max_linear = float(self.declare_parameter('max_linear', 0.19).value)
             self.min_linear = float(self.declare_parameter('min_linear', 0.04).value)
             self.max_angular = float(self.declare_parameter('max_angular', 0.62).value)
             self.slow_factor = float(self.declare_parameter('slow_factor', 0.85).value)
             self.max_sensor_age_s = float(self.declare_parameter('max_sensor_age_s', 1.5).value)
             self.lane_lost_timeout_s = float(self.declare_parameter('lane_lost_timeout_s', 1.0).value)
             self.avoid_obstacles = bool(self.declare_parameter('avoid_obstacles', True).value)
-            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.62).value)
+            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.68).value)
             self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.85).value)
             self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.09).value)
             self.stop_dist_m = float(self.declare_parameter('stop_dist_m', 0.24).value)
-            self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.105).value)
+            self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.125).value)
             self.enable_brake_stop = bool(self.declare_parameter('enable_brake_stop', True).value)
+            self.brake_delay_s = float(self.declare_parameter('brake_delay_s', 0.55).value)
             self.brake_hold_s = float(self.declare_parameter('brake_hold_s', 1.5).value)
             self.brake_yellow_frac = float(self.declare_parameter('brake_yellow_frac', 0.20).value)
             self.brake_confirm_frames = int(self.declare_parameter('brake_confirm_frames', 3).value)
@@ -460,10 +461,14 @@ def main(args=None) -> None:
                 self.last_brake_frac = frac
                 self.brake_frames = self.brake_frames + 1 if is_brake else 0
                 if self.brake_frames >= self.brake_confirm_frames:
-                    self.brake_state = 'holding'
+                    self.brake_state = 'delay' if self.brake_delay_s > 0.0 else 'holding'
                     self.brake_since = now
-                    self.pid.reset()
-                    self.get_logger().info(f'Braking zone confirmed (yellow_frac={frac:.2f}); holding {self.brake_hold_s:.1f}s')
+                    if self.brake_state == 'holding':
+                        self.pid.reset()
+                    self.get_logger().info(
+                        f'Braking zone confirmed (yellow_frac={frac:.2f}); '
+                        f'delay={self.brake_delay_s:.2f}s, hold={self.brake_hold_s:.1f}s'
+                    )
             det = self.detector.detect(bgr, prev_center_x=self.prev_center_x)
             if det.valid and det.center_x is not None:
                 # Reject single-edge outlier jumps (> 115 px) unless lane has been stale > 0.4s
@@ -506,6 +511,11 @@ def main(args=None) -> None:
             v = 0.0
             w = 0.0
             avoid_bias = 0.0
+            if self.brake_state == 'delay' and self.brake_since is not None and (now - self.brake_since) >= self.brake_delay_s:
+                self.brake_state = 'holding'
+                self.brake_since = now
+                self.pid.reset()
+
             if not sensors_ok:
                 reason = 'waiting_for_fresh_sensors'
                 self.pid.reset()
