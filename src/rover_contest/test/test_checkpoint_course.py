@@ -225,3 +225,26 @@ def test_manual_go_is_not_kept_for_later():
     start.course.reset()  # control was switched off and on again
     assert start.look() == (0.0, 0.0)
     assert start.course.state == 'wait_green'
+
+
+def test_odometry_jump_cannot_count_a_block_as_passed():
+    course = CheckpointCourse(CheckpointConfig(block_pass_margin_m=0.12), wait_for_green=False)
+    block = np.array([[0.29, 0.10], [0.30, 0.11], [0.31, 0.12]])
+
+    def tick(stamp, x, scan=EMPTY):
+        return course.step(stamp * 0.1, (x, 0.0, 0.0), 0.0, 0.0,
+                           scan, stamp, stamp, 0.0, True, False)
+
+    tick(0, 0.0)
+    for stamp in range(1, 4):
+        tick(stamp, 0.0, block)
+    assert course.block is not None
+    assert tick(4, 2.0) is None
+    assert course.distance_m == 0.0
+    assert course.blocks_passed == 0
+    assert course.state == 'blocks'
+
+    for stamp, x in enumerate((2.15, 2.30, 2.45), start=5):
+        tick(stamp, x)
+    assert np.isclose(course.distance_m, 0.45)
+    assert course.blocks_passed == 1

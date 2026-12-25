@@ -224,8 +224,10 @@ python3 tools/save_frames.py cycle --count 200 --every 0.2 --timeout 60
 
 Поле `reason` объясняет остановку без ошибки сценария: `waiting_for_control` —
 управление выключено или нет свежего `/mavlink/status`;
-`waiting_for_fresh_sensors` — устарели камера, лидар или `/odom` (для `/odom`
-предел 0,5 с); `lane_lost` — не видно разметки; `obstacle` и
+`waiting_for_fresh_sensors` — устарели камера или лидар;
+`waiting_for_checkpoint_odom` — `/odom` старше 0,5 с,
+`waiting_for_checkpoint_scan` — в скане меньше трёх точек (в этапах
+`start_and_brake` и `blocks` робот едет и без них); `lane_lost` — не видно разметки; `obstacle` и
 `parking_path_blocked` — путь перекрыт. Когда причина исчезает, робот
 продолжает с того же этапа, если управление не выключалось.
 

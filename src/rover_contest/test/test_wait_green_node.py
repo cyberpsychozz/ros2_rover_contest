@@ -63,7 +63,7 @@ class Robot:
     def enable(self, on=True):
         self.node.on_mavlink_status(SimpleNamespace(data=json.dumps({'enabled': on})))
 
-    def frame(self, image, count=1, lidar=True):
+    def frame(self, image, count=1, lidar=True, odom=True):
         for _ in range(count):
             self.enable(self.node.control_enabled)
             if lidar:
@@ -72,7 +72,8 @@ class Robot:
             self.node.on_image(SimpleNamespace(image=image, header=None))
             for _ in range(3):
                 self.clock.now += 0.05
-                self.node.on_odom(self.odom())
+                if odom:
+                    self.node.on_odom(self.odom())
                 self.node.tick()
 
     def odom(self):
@@ -180,9 +181,9 @@ def test_position_before_green_does_not_count(drive):
         robot.frame(road(GREEN), count=3)
         assert robot.status['odom_distance_m'] == 0.0
         assert robot.status['checkpoint_fault'] == ''
-        robot.x += 0.25
+        robot.x += 0.15
         robot.frame(road())
-        assert robot.status['odom_distance_m'] == 0.25
+        assert robot.status['odom_distance_m'] == 0.15
     drive(scenario)
 
 
@@ -204,6 +205,22 @@ def test_lost_lidar_resets_green_count(drive):
         assert robot.speed == (0.0, 0.0)
         assert robot.status['reason'] == 'waiting_for_fresh_sensors'
         assert robot.status['green_frames'] == 0
+    drive(scenario)
+
+
+def test_lost_odometry_never_starts_the_rover(drive):
+    # Lane driving may go on without odometry, but waiting for green must not turn into driving.
+    def scenario(robot):
+        robot.enable()
+        robot.frame(road(GREEN), count=2)
+        robot.clock.now += 1.0
+        robot.frame(road(GREEN), count=10, odom=False)
+        assert robot.speed == (0.0, 0.0)
+        assert robot.status['checkpoint'] == 'wait_green'
+        assert robot.status['reason'] == 'waiting_for_checkpoint_odom'
+        assert not robot.go().success
+        robot.frame(road(GREEN), count=3)
+        assert robot.speed[0] > 0.0
     drive(scenario)
 
 

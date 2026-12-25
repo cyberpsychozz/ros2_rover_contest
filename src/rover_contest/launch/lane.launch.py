@@ -15,6 +15,7 @@ def _create_nodes(context):
     kd = float(LaunchConfiguration('kd').perform(context))
     avoid_obstacles = LaunchConfiguration('avoid_obstacles').perform(context).lower() == 'true'
     enable_brake_stop = LaunchConfiguration('enable_brake_stop').perform(context).lower() == 'true'
+    brake_delay_s = float(LaunchConfiguration('brake_delay_s').perform(context))
     detector_config = LaunchConfiguration('detector_config').perform(context)
     checkpoint_config = LaunchConfiguration('checkpoint_config').perform(context)
     wait_for_green = LaunchConfiguration('wait_for_green').perform(context).lower() == 'true'
@@ -31,7 +32,7 @@ def _create_nodes(context):
                 'baudrate': baudrate,
                 'max_linear': max_linear,
                 'max_angular': max_angular,
-                'max_thrust': 0.68,
+                'max_thrust': 0.65,
                 'stop_on_zero': False,
             }],
         ),
@@ -68,6 +69,7 @@ def _create_nodes(context):
                 'kd': kd,
                 'avoid_obstacles': avoid_obstacles,
                 'enable_brake_stop': enable_brake_stop,
+                'brake_delay_s': brake_delay_s,
                 'max_sensor_age_s': 1.5,
             }] + ([detector_config] if detector_config else [])
                + ([checkpoint_config, {
@@ -84,13 +86,14 @@ def generate_launch_description():
         DeclareLaunchArgument('launch_camera', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('video_device', default_value='/dev/video0'),
         DeclareLaunchArgument('min_linear', default_value='0.04'),
-        DeclareLaunchArgument('max_linear', default_value='0.19'),
-        DeclareLaunchArgument('max_angular', default_value='0.62'),
-        DeclareLaunchArgument('kp', default_value='1.22'),
+        DeclareLaunchArgument('max_linear', default_value='0.18'),
+        DeclareLaunchArgument('max_angular', default_value='0.85'),
+        DeclareLaunchArgument('kp', default_value='1.40'),
         DeclareLaunchArgument('ki', default_value='0.0'),
-        DeclareLaunchArgument('kd', default_value='0.16'),
+        DeclareLaunchArgument('kd', default_value='0.18'),
         DeclareLaunchArgument('avoid_obstacles', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('enable_brake_stop', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('brake_delay_s', default_value='0.55'),
         DeclareLaunchArgument('detector_config', default_value='', description='Threshold tuner ROS YAML file'),
         DeclareLaunchArgument('checkpoint_config', default_value='', description='Optional checkpoint course ROS YAML file'),
         DeclareLaunchArgument('wait_for_green', default_value='true', choices=['true', 'false'],

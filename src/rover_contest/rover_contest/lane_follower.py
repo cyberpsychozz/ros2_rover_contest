@@ -42,9 +42,9 @@ class LaneDetector:
         road_v_max: int = 220,
         road_b_minus_r: int = 18,
         yellow_h_min: int = 8,
-        yellow_h_max: int = 44,
-        yellow_s_min: int = 30,
-        yellow_v_min: int = 110,
+        yellow_h_max: int = 30,
+        yellow_s_min: int = 60,
+        yellow_v_min: int = 100,
         white_s_max: int = 38,
         white_v_min: int = 155,
         white_min_dv: int = 30,
@@ -52,8 +52,8 @@ class LaneDetector:
         edge_search_px: int = 30,
         max_gap_px: int = 220,
         target_offset_px: float = 0.0,
-        yellow_r_minus_b: int = 12,
-        lane_width_k: float = 7.13,
+        yellow_r_minus_b: int = 45,
+        lane_width_k: float = 7.131,
         lane_width_y0: float = 245.4,
         use_width_prior: bool = True,
     ) -> None:
@@ -252,15 +252,17 @@ def detect_brake_zone(detector: LaneDetector, bgr: np.ndarray, min_frac: float =
 
 def obstacle_avoid_bias(
     scan: np.ndarray,
-    lookahead_x: float = 0.85,
-    min_x: float = 0.10,
-    half_width: float = 0.24,
+    lookahead_x: float = 0.75,
+    min_x: float = 0.05,
+    half_width: float = 0.22,
     prev_bias: float = 0.0,
+    lane_error: float = 0.0,
 ) -> float:
     """Return lateral steering bias in [-1, 1] (+left, -right) to steer around a block ahead.
 
-    Returns 0.0 if no obstacle sits in the forward corridor. Uses mild hysteresis against
-    `prev_bias` so a centered block does not flip the dodge direction left/right.
+    Returns 0.0 if no obstacle sits in the forward corridor. Uses `median_y`, open-lane
+    direction (`lane_error`), and `prev_bias` hysteresis so a centered block steers back
+    toward the open lane instead of drifting off the track.
     """
     if scan.size == 0:
         return 0.0
@@ -270,16 +272,26 @@ def obstacle_avoid_bias(
         return 0.0
     pts_x = x[ahead]
     pts_y = y[ahead]
-    left_pts = int(np.count_nonzero(pts_y > 0.01))
-    right_pts = int(np.count_nonzero(pts_y < -0.01))
-    if max(left_pts, right_pts) < 2:
+    if len(pts_x) < 2:
         return 0.0
     nearest_x = float(np.min(pts_x))
-    urgency = float(clamp((lookahead_x - nearest_x) / max(0.05, lookahead_x - min_x), 0.25, 1.0))
-    if abs(left_pts - right_pts) < 3 and abs(prev_bias) > 0.0:
+    # Focus on the nearest obstacle cluster so a second block further ahead cannot skew median_y.
+    cluster = pts_x <= (nearest_x + 0.18)
+    pts_y = pts_y[cluster]
+    left_pts = int(np.count_nonzero(pts_y > 0.01))
+    right_pts = int(np.count_nonzero(pts_y < -0.01))
+    if max(left_pts, right_pts) < 2 and len(pts_y) < 2:
+        return 0.0
+    urgency = float(clamp((lookahead_x - nearest_x) / max(0.05, lookahead_x - min_x), 0.40, 1.0))
+    median_y = float(np.median(pts_y))
+    # Project lane center into base_link (+y left, +lane_error left): ~0.42 m per unit error.
+    y_lane = 0.42 * float(clamp(lane_error, -1.0, 1.0))
+    obs_rel_lane = median_y - y_lane
+    if abs(obs_rel_lane) < 0.025 and nearest_x < 0.55 and abs(prev_bias) > 0.0:
         return urgency if prev_bias > 0.0 else -urgency
-    # More obstacle points on the left => steer RIGHT (negative bias), and vice versa.
-    return -urgency if left_pts >= right_pts else urgency
+    # Obstacle is on the LEFT side of the lane (obs_rel_lane >= 0) => steer RIGHT (-urgency),
+    # Obstacle is on the RIGHT side of the lane (obs_rel_lane < 0) => steer LEFT (+urgency).
+    return -urgency if obs_rel_lane >= 0.0 else urgency
 
 
 def is_stop_blocked(
@@ -310,7 +322,7 @@ class PidController:
         kd: float = 0.14,
         limit: float = 0.45,
         d_alpha: float = 0.25,
-        max_dw_per_s: float = 1.8,
+        max_dw_per_s: float = 2.5,
     ) -> None:
         self.kp = float(kp)
         self.ki = float(ki)
@@ -372,18 +384,18 @@ def main(args=None) -> None:
         def __init__(self) -> None:
             super().__init__('lane_follower')
             self.cmd_frame_id = str(self.declare_parameter('cmd_frame_id', 'base_link').value)
-            self.max_linear = float(self.declare_parameter('max_linear', 0.19).value)
+            self.max_linear = float(self.declare_parameter('max_linear', 0.18).value)
             self.min_linear = float(self.declare_parameter('min_linear', 0.04).value)
-            self.max_angular = float(self.declare_parameter('max_angular', 0.62).value)
-            self.slow_factor = float(self.declare_parameter('slow_factor', 0.85).value)
+            self.max_angular = float(self.declare_parameter('max_angular', 0.85).value)
+            self.slow_factor = float(self.declare_parameter('slow_factor', 1.15).value)
             self.max_sensor_age_s = float(self.declare_parameter('max_sensor_age_s', 1.5).value)
             self.lane_lost_timeout_s = float(self.declare_parameter('lane_lost_timeout_s', 1.0).value)
             self.avoid_obstacles = bool(self.declare_parameter('avoid_obstacles', True).value)
-            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.68).value)
-            self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.85).value)
-            self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.09).value)
-            self.stop_dist_m = float(self.declare_parameter('stop_dist_m', 0.24).value)
-            self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.125).value)
+            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.85).value)
+            self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.75).value)
+            self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.11).value)
+            self.stop_dist_m = float(self.declare_parameter('stop_dist_m', 0.20).value)
+            self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.115).value)
             self.enable_brake_stop = bool(self.declare_parameter('enable_brake_stop', True).value)
             self.brake_delay_s = float(self.declare_parameter('brake_delay_s', 0.55).value)
             self.brake_hold_s = float(self.declare_parameter('brake_hold_s', 1.5).value)
@@ -417,9 +429,9 @@ def main(args=None) -> None:
                 for name, value in defaults.items()
             })
             self.pid = PidController(
-                kp=float(self.declare_parameter('kp', 1.22).value),
+                kp=float(self.declare_parameter('kp', 1.40).value),
                 ki=float(self.declare_parameter('ki', 0.0).value),
-                kd=float(self.declare_parameter('kd', 0.16).value),
+                kd=float(self.declare_parameter('kd', 0.18).value),
                 limit=self.max_angular,
             )
 
@@ -489,8 +501,7 @@ def main(args=None) -> None:
             if enabled and not self.control_enabled and self.enable_brake_stop:
                 if self.course is not None:
                     self.course.reset()
-                    self.pid.reset()
-                    self.prev_avoid_bias = 0.0
+                    self.blue_fraction = 0.0
                 self.reset_brake()
                 self.get_logger().info(f'Control enabled: braking-zone stop {self.brake_state}')
             elif not enabled and self.control_enabled and self.enable_brake_stop:
@@ -502,14 +513,15 @@ def main(args=None) -> None:
                 self.scan = scan_points(msg)
                 self.scan_mono = monotonic()
                 if self.course is not None:
-                    if len(self.scan) < 3:
-                        self.scan_mono = None
-                    x, y = self.scan.T
-                    cfg = self.course.config
-                    # Require actual returns down the centre beyond the arm before
-                    # accepting that it lifted. An empty scan cannot open the gate.
-                    beyond_gate = (x >= cfg.gate_stop_m) & (abs(y) <= cfg.gate_half_width_m)
-                    self.gate_scan_usable = np.count_nonzero(beyond_gate) >= 3
+                    if len(self.scan) > 0:
+                        x, y = self.scan.T
+                        cfg = self.course.config
+                        # Require actual returns down the centre beyond the arm before
+                        # accepting that it lifted. An empty scan cannot open the gate.
+                        beyond_gate = (x >= cfg.gate_stop_m) & (abs(y) <= cfg.gate_half_width_m)
+                        self.gate_scan_usable = np.count_nonzero(beyond_gate) >= 3
+                    else:
+                        self.gate_scan_usable = False
 
         def on_odom(self, msg: Odometry) -> None:
             p = msg.pose.pose.position
@@ -612,11 +624,18 @@ def main(args=None) -> None:
 
             station_cmd = None
             avoidance = self.avoid_obstacles
+            checkpoint_wait = ''
             if self.course is not None:
-                avoidance = avoidance and self.course.allow_avoidance
-                sensors_ok = sensors_ok and odom_age is not None and odom_age < 0.5
-                self.sensors_ok, self.control_ok = sensors_ok, control_ok
-                if not sensors_ok or not control_ok:
+                odom_ok = odom_age is not None and odom_age < 0.5
+                checkpoint_scan_ok = len(self.scan) >= 3
+                if self.course.requires_odom_to_drive:
+                    if not odom_ok:
+                        checkpoint_wait = 'waiting_for_checkpoint_odom'
+                    elif not checkpoint_scan_ok:
+                        checkpoint_wait = 'waiting_for_checkpoint_scan'
+                self.sensors_ok = sensors_ok and odom_ok and checkpoint_scan_ok
+                self.control_ok = control_ok
+                if not (self.sensors_ok and control_ok):
                     self.course.invalidate_observations()
                 else:
                     stage = self.course.state
@@ -625,14 +644,16 @@ def main(args=None) -> None:
                         self.scan_mono, self.cam_mono, self.blue_fraction,
                         self.brake_state == 'done', self.gate_scan_usable, self.light.green,
                     )
-                    avoidance = self.avoid_obstacles and self.course.allow_avoidance
                     if self.course.state != stage:
-                        self.get_logger().info(f'Checkpoint: {stage} -> {self.course.state}')
+                        change = f'Checkpoint: {stage} -> {self.course.state}'
+                        if self.course.fault:
+                            self.get_logger().warning(f'{change} ({self.course.fault})')
+                        else:
+                            self.get_logger().info(change)
                         if stage == 'wait_green':
                             self.reset_brake()
                             self.light = LightDetection()
-                        self.pid.reset()
-                        self.prev_avoid_bias = 0.0
+                avoidance = self.avoid_obstacles and self.course.allow_avoidance
 
             if self.course is not None and not control_ok:
                 reason = 'waiting_for_control'
@@ -648,8 +669,13 @@ def main(args=None) -> None:
                 if self.brake_since is not None and (now - self.brake_since) >= self.brake_hold_s:
                     self.brake_state = 'done'
                     self.get_logger().info('Braking hold complete; resuming lane keeping')
+            elif checkpoint_wait:
+                reason = checkpoint_wait
+                self.pid.reset()
             elif station_cmd is not None:
                 v, w = station_cmd
+                self.pid.reset()
+                self.prev_avoid_bias = 0.0
                 reason = self.course.fault or self.course.state
                 if blocked(self.scan, v) or (
                     v > 0 and is_stop_blocked(self.scan, self.stop_dist_m, half_width=self.stop_half_width_m)
@@ -668,9 +694,11 @@ def main(args=None) -> None:
                         self.scan,
                         lookahead_x=self.avoid_lookahead_m,
                         prev_bias=self.prev_avoid_bias,
+                        lane_error=(self.last_det.error if self.last_det.valid else 0.0),
                     )
                     self.prev_avoid_bias = avoid_bias
-                eff_error = float(clamp(self.last_det.error + self.avoid_gain * avoid_bias, -1.0, 1.0))
+                lane_weight = max(0.15, 1.0 - 0.85 * abs(avoid_bias)) if abs(avoid_bias) > 0.0 else 1.0
+                eff_error = float(clamp(lane_weight * self.last_det.error + self.avoid_gain * avoid_bias, -1.0, 1.0))
                 w = self.pid.step(eff_error, dt)
                 v = max(self.min_linear, self.max_linear * (1.0 - self.slow_factor * abs(eff_error)))
                 if abs(avoid_bias) > 0.0:
@@ -685,7 +713,7 @@ def main(args=None) -> None:
                         # Narrow roadwork block near bumper: pivot smoothly toward the free side
                         # instead of freezing forever; a symmetric wide barrier still triggers stop.
                         v = 0.0
-                        w = 0.42 if avoid_bias > 0.0 else -0.42
+                        w = 0.58 if avoid_bias > 0.0 else -0.58
                         reason = 'avoiding_pivot'
                     else:
                         v = 0.0

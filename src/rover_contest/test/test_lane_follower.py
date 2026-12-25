@@ -86,6 +86,35 @@ def test_obstacle_avoid_bias():
     assert obstacle_avoid_bias(far_block) == 0.0
 
 
+def test_obstacle_avoid_centered_block_and_close_range():
+    # Right->Left order (t=46.51s geometry): robot angled left (lane_error=-0.34),
+    # Wall #2 appears at x=0.62, med_y=-0.127 (left of lane center) with prev_bias=+0.79
+    # -> MUST steer RIGHT (negative bias) back into the open lane.
+    wall2_rl = np.array([[0.61, -0.14], [0.62, -0.127], [0.63, -0.11]])
+    assert obstacle_avoid_bias(wall2_rl, prev_bias=0.79, lane_error=-0.34) < 0.0
+    # Left->Right reversed order (mirror symmetry): robot angled right (lane_error=+0.34),
+    # Wall #2 appears at x=0.62, med_y=+0.127 (right of lane center) with prev_bias=-0.79
+    # -> MUST steer LEFT (positive bias) back into the open lane.
+    wall2_lr = np.array([[0.61, 0.14], [0.62, 0.127], [0.63, 0.11]])
+    assert obstacle_avoid_bias(wall2_lr, prev_bias=-0.79, lane_error=0.34) > 0.0
+    # Still passing Wall #1 (t=46.06s): lane_error=-0.26, x=0.20, med_y=-0.205
+    # (obs_rel_lane=-0.096 < 0) -> MUST keep steering LEFT (positive bias).
+    wall1 = np.array([[0.19, -0.21], [0.20, -0.205], [0.21, -0.19]])
+    assert obstacle_avoid_bias(wall1, prev_bias=0.62, lane_error=-0.26) > 0.0
+    # Very close block at x=0.08 m (inside 0.05..0.10 m) must still produce non-zero bias.
+    close_block = np.array([[0.08, -0.10], [0.09, -0.12], [0.09, -0.14]])
+    assert obstacle_avoid_bias(close_block) > 0.0
+
+
+def test_obstacle_avoid_uses_nearest_cluster_only():
+    # Block #1 close on the right (x=0.20..0.22, y=-0.16); Block #2 farther on the left with more points.
+    scan = np.array([
+        [0.20, -0.16], [0.21, -0.15], [0.22, -0.17],
+        [0.58, 0.14], [0.59, 0.15], [0.59, 0.16], [0.60, 0.17], [0.60, 0.18],
+    ])
+    assert obstacle_avoid_bias(scan) > 0.0
+
+
 def test_detect_brake_zone():
     det = LaneDetector()
     # Blue road with no yellow bars -> False
@@ -100,6 +129,13 @@ def test_detect_brake_zone():
     is_brake, frac = detect_brake_zone(det, bars)
     assert is_brake
     assert frac >= 0.12
+
+
+def test_detector_rejects_teal_start_zone_as_yellow():
+    det = LaneDetector()
+    teal = np.full((100, 200, 3), (140, 175, 110), dtype=np.uint8)
+    _, ymask, _ = det.masks(teal)
+    assert np.count_nonzero(ymask) == 0
 
 
 def test_is_stop_blocked():

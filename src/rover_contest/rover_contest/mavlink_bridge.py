@@ -308,6 +308,7 @@ class MavlinkBridgeNode(Node):
             self.send_velocity(0.0, 0.0)
             if request_hold:
                 self.set_mode(ROVER_MODE_HOLD)
+            self.publish_status()
             self.get_logger().info(f'Control disabled ({reason})')
 
     def readiness_problems(self) -> list[str]:
@@ -346,6 +347,7 @@ class MavlinkBridgeNode(Node):
             return resp
         self.enabled = True
         self.last_cmd = None
+        self.publish_status()
         resp.success = True
         resp.message = 'Control enabled; streaming /cmd_vel to Pixhawk Guided'
         return resp
@@ -433,6 +435,22 @@ class MavlinkBridgeNode(Node):
         tf.transform.rotation.w = qw
         self.tf_pub.sendTransform(tf)
 
+    def publish_status(self) -> None:
+        now = time.monotonic()
+        odom_ok = self.pos_mono is not None and (now - self.pos_mono) < 0.8
+        payload = {
+            'hb_ok': self.hb_mono is not None and (now - self.hb_mono) < 2.5,
+            'armed': self.armed,
+            'mode': self.mode,
+            'odom_ok': odom_ok,
+            'yaw_deg': None if self.yaw_ned is None else round(math.degrees(self.yaw_ned), 1),
+            'servo': None if self.servo is None else list(self.servo),
+            'enabled': self.enabled,
+            'problems': self.readiness_problems(),
+        }
+        self.status_pub.publish(String(data=json.dumps(payload)))
+        self.last_status_pub = now
+
     def control_tick(self) -> None:
         now = time.monotonic()
         if now - self.last_gcs_hb >= 1.0:
@@ -453,19 +471,7 @@ class MavlinkBridgeNode(Node):
                     self.send_velocity(v, w)
 
         if now - self.last_status_pub >= 0.5:
-            odom_ok = self.pos_mono is not None and (now - self.pos_mono) < 0.8
-            payload = {
-                'hb_ok': self.hb_mono is not None and (now - self.hb_mono) < 2.5,
-                'armed': self.armed,
-                'mode': self.mode,
-                'odom_ok': odom_ok,
-                'yaw_deg': None if self.yaw_ned is None else round(math.degrees(self.yaw_ned), 1),
-                'servo': None if self.servo is None else list(self.servo),
-                'enabled': self.enabled,
-                'problems': self.readiness_problems(),
-            }
-            self.status_pub.publish(String(data=json.dumps(payload)))
-            self.last_status_pub = now
+            self.publish_status()
 
     def destroy_node(self) -> None:
         self.disable('shutdown')
