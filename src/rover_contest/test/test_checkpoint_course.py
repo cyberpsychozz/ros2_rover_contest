@@ -106,3 +106,24 @@ def test_closed_gate_timeout_latches_stop():
     assert course.step(1.1, (0, 0, 0), 0, 0, scan, 1, 1, 0, True, True) == (0.0, 0.0)
     assert course.fault == 'gate_open_unconfirmed'
     assert course.step(2.0, (0, 0, 0), 0, 0, EMPTY, 2, 2, 0, True, True) == (0.0, 0.0)
+
+
+def test_distance_is_measured_from_start_not_boot():
+    course = CheckpointCourse(CheckpointConfig())
+
+    def tick(now, x, y=0.0):
+        course.step(now, (x, y, 0.0), 0.0, 0.0, EMPTY, now, now, 0.0, False, False)
+
+    # Odometry may read anything by the time the rover is placed on the line.
+    tick(1.0, 5.0, -3.0)
+    assert course.distance_m == 0.0
+    tick(1.1, 5.1, -3.0)
+    assert np.isclose(course.distance_m, 0.1)
+
+    # Carried back to the line and started again: distance begins at zero.
+    course.reset()
+    tick(20.0, 9.0, 2.0)
+    assert course.distance_m == 0.0
+    assert course.state == 'start_and_brake'
+    tick(20.1, 9.1, 2.0)
+    assert np.isclose(course.distance_m, 0.1)

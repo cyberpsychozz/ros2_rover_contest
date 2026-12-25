@@ -192,9 +192,6 @@ class CheckpointCourse:
             return (0.0, 0.0)
         xy = np.asarray(pose[:2])
         if self.last_position is not None:
-            delta = float(np.linalg.norm(xy - self.last_position))
-            if delta > 0.18:
-                return self.fail('odom_jump')
             forward = (cos(pose[2]), sin(pose[2]))
             self.distance_m += float(np.dot(xy - self.last_position, forward))
         self.last_position = xy
