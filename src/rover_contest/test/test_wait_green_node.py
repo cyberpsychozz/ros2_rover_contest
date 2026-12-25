@@ -99,9 +99,8 @@ class Robot:
         return json.loads(self.node.sent['/lane/status'].data)
 
 
-@pytest.fixture
-def drive(monkeypatch):
-    """Call drive(scenario, **parameters): runs scenario(robot) inside the node's main()."""
+def make_drive(monkeypatch):
+    """Return drive(scenario, **parameters): runs scenario(robot) inside the node's main()."""
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(lane_follower, 'monotonic', lambda: clock.now)
 
@@ -130,6 +129,11 @@ def drive(monkeypatch):
         lane_follower.main()
         assert len(ran) == 1
     return run
+
+
+@pytest.fixture
+def drive(monkeypatch):
+    return make_drive(monkeypatch)
 
 
 def road(lamp=None, braking_bars=False):

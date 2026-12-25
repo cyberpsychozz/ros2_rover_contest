@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from rover_contest.lane_follower import (
+    HorizonFinder,
     ShortRangePose,
     CAMERA_DEPTH_K,
     CAMERA_X_M,
@@ -215,25 +216,27 @@ def run_frames(robot, image, points=(), count=6):
 
 
 NO_COURSE = dict(checkpoints=False, enable_brake_stop=False)
-BLOCK_ON_THE_RIGHT = [(0.50, y) for y in (-0.10, -0.08, -0.06, -0.04)]
+BLOCK_ON_THE_RIGHT = [(0.35, y) for y in (-0.10, -0.08, -0.06, -0.04)]
 
 
-def test_avoidance_still_steers_when_the_line_is_far(drive):  # noqa: F811
+def test_robot_goes_for_the_gap_when_the_line_is_far(drive):  # noqa: F811
     def scenario(robot):
         run_frames(robot, draw_road(), BLOCK_ON_THE_RIGHT)
-        assert robot.status['reason'] == 'avoiding_obstacle'
+        robot.node.course_velocity = (0.15, 0.0)
+        status = robot.status
+        assert status['reason'] == 'passing_block'
+        assert status['gap_target'] > 0.05
         assert robot.speed[1] > 0.1  # goes left round the block
     drive(scenario, **NO_COURSE)
 
 
-def test_line_guard_wins_over_avoidance_at_the_line(drive):  # noqa: F811
+def test_line_guard_wins_over_the_gap_at_the_line(drive):  # noqa: F811
     def scenario(robot):
-        # The lane bends left: its centre is ahead of us, but the yellow line is already near the wheel.
-        run_frames(robot, draw_road(0.0, -0.65, bend=0.6), BLOCK_ON_THE_RIGHT)
-        status = robot.status
-        assert status['avoid_bias'] > 0.0  # the avoidance wants to go left, over the yellow line
-        assert status['guard'] < 0.0
-        assert robot.speed[1] < 0.0        # but the robot does not
+        run_frames(robot, draw_road(0.10, -0.55), BLOCK_ON_THE_RIGHT)   # the yellow line is at the left wheel
+        robot.node.pilot.step = lambda *args: (0.15, 0.5, 'passing_block')  # whatever the pilot wants
+        robot.node.tick()
+        assert robot.status['guard'] < 0.0
+        assert robot.speed[1] < 0.0        # the robot turns away from the line
     drive(scenario, **NO_COURSE)
 
 
@@ -270,3 +273,36 @@ def test_short_range_pose_follows_the_gyro():
     assert np.allclose(pose.pose, (radius, radius, np.pi / 2), atol=0.002)
     pose.update(0.0, 0.0, 60.0)              # a long gap must not be driven through
     assert np.allclose(pose.pose, (radius, radius, np.pi / 2), atol=0.002)
+
+
+def tilted(rows_down):
+    """The start straight seen by a camera that is tilted by this many picture rows."""
+    return np.roll(draw_road(), rows_down, axis=0)
+
+
+@pytest.mark.parametrize('rows', [-6, 0, 8])
+def test_camera_tilt_is_measured_while_waiting(drive, rows):  # noqa: F811
+    def scenario(robot):
+        for _ in range(12):
+            robot.node.on_image(SimpleNamespace(image=tilted(rows), header=None))
+            robot.clock.now += 0.05
+        assert robot.node.detector.lane_width_y0 == pytest.approx(245.4 + rows, abs=1.0)
+        right = robot.node.scanner.scan(tilted(rows)).white_far
+        assert np.allclose(right[:, 1], -0.325, atol=0.015)   # the line is where it really is
+    drive(scenario, **NO_COURSE)
+
+
+def test_camera_tilt_is_not_learned_from_a_narrow_lane():
+    detector = LaneDetector()
+    finder, view = HorizonFinder(detector), RoadScanner(detector).scan(draw_road(0.20, -0.20))
+    assert all(finder.add(view.pairs) is None for _ in range(20))
+
+
+def test_gyro_error_at_rest_is_removed():
+    pose = ShortRangePose()
+    for i in range(200):                     # 10 s standing: the gyro says we turn
+        pose.update(0.0, 0.014, 0.05 * i)
+    before = pose.pose[2]
+    for i in range(200, 400):                # 10 s straight on
+        pose.update(0.2, 0.014, 0.05 * i)
+    assert abs(pose.pose[2] - before) < 0.01

@@ -7,7 +7,6 @@ from rover_contest.lane_follower import (
     PidController,
     detect_brake_zone,
     is_stop_blocked,
-    obstacle_avoid_bias,
     target_linear_speed,
 )
 
@@ -71,55 +70,6 @@ def test_pid_sign_clamp_and_anti_windup():
     # Reversing sign should respond cleanly without huge windup lag
     u_rev = pid.step(-0.5, 0.1)
     assert u_rev < 0.4
-
-
-def test_obstacle_avoid_bias():
-    # Empty scan -> no bias
-    assert obstacle_avoid_bias(np.empty((0, 2))) == 0.0
-    # Obstacle on LEFT (y > 0) -> steer RIGHT (negative bias)
-    left_block = np.array([[0.40, 0.10], [0.41, 0.12], [0.42, 0.14]])
-    assert obstacle_avoid_bias(left_block) < 0.0
-    # Obstacle on RIGHT (y < 0) -> steer LEFT (positive bias)
-    right_block = np.array([[0.40, -0.10], [0.41, -0.12], [0.42, -0.14]])
-    assert obstacle_avoid_bias(right_block) > 0.0
-    # Far obstacle outside lookahead -> no bias
-    far_block = np.array([[1.20, 0.10], [1.22, 0.12]])
-    assert obstacle_avoid_bias(far_block) == 0.0
-
-
-def test_obstacle_avoid_centered_block_and_close_range():
-    # Right->Left order (t=46.51s geometry): robot angled left (lane_error=-0.34),
-    # Wall #2 appears at x=0.62, med_y=-0.127 (left of lane center) with prev_bias=+0.79
-    # -> MUST steer RIGHT (negative bias) back into the open lane.
-    wall2_rl = np.array([[0.61, -0.14], [0.62, -0.127], [0.63, -0.11]])
-    assert obstacle_avoid_bias(wall2_rl, prev_bias=0.79, lane_error=-0.34) < 0.0
-    # Left->Right reversed order (mirror symmetry): robot angled right (lane_error=+0.34),
-    # Wall #2 appears at x=0.62, med_y=+0.127 (right of lane center) with prev_bias=-0.79
-    # -> MUST steer LEFT (positive bias) back into the open lane.
-    wall2_lr = np.array([[0.61, 0.14], [0.62, 0.127], [0.63, 0.11]])
-    assert obstacle_avoid_bias(wall2_lr, prev_bias=-0.79, lane_error=0.34) > 0.0
-    # Still passing Wall #1 (t=46.06s): lane_error=-0.26, x=0.20, med_y=-0.205
-    # (obs_rel_lane=-0.096 < 0) -> MUST keep steering LEFT (positive bias).
-    wall1 = np.array([[0.19, -0.21], [0.20, -0.205], [0.21, -0.19]])
-    assert obstacle_avoid_bias(wall1, prev_bias=0.62, lane_error=-0.26) > 0.0
-    # Very close block at x=0.08 m (inside 0.05..0.10 m) must still produce non-zero bias.
-    close_block = np.array([[0.08, -0.10], [0.09, -0.12], [0.09, -0.14]])
-    assert obstacle_avoid_bias(close_block) > 0.0
-
-
-def test_obstacle_avoid_uses_nearest_cluster_only():
-    # Block #1 close on the right (x=0.20..0.22, y=-0.16); Block #2 farther on the left with more points.
-    scan = np.array([
-        [0.20, -0.16], [0.21, -0.15], [0.22, -0.17],
-        [0.58, 0.14], [0.59, 0.15], [0.59, 0.16], [0.60, 0.17], [0.60, 0.18],
-    ])
-    assert obstacle_avoid_bias(scan) > 0.0
-
-
-def test_obstacle_avoid_ignores_side_clear_block():
-    # Block sitting safely >= 0.20 m to the side (t=136.9s geometry): must not flinch off lane.
-    side_block = np.array([[0.13, -0.205], [0.14, -0.210], [0.15, -0.215]])
-    assert obstacle_avoid_bias(side_block) == 0.0
 
 
 def test_detect_brake_zone():

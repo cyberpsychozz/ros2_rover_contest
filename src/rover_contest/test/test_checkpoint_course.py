@@ -10,38 +10,28 @@ EMPTY = np.empty((0, 2))
 
 def test_three_distinct_passes_and_full_checkpoint_sequence():
     cfg = CheckpointConfig(
-        block_pass_margin_m=0.12,
         parking_search_start_m=0.25, parking_search_limit_m=0.7,
         gate_search_start_m=0.25, gate_search_limit_m=0.7, finish_distance_m=0.3,
     )
     course = CheckpointCourse(cfg, wait_for_green=False)
-    time = 0.0
+    time, blocks = 0.0, 0
 
     def tick(x, y=0.0, yaw=0.0, *, scan=EMPTY, blue=0.0, brake=True, clear=False, stamp=None):
         nonlocal time
         time += 0.1
         stamp = time if stamp is None else stamp
-        return course.step(time, (x, y, yaw), 0.0, 0.0, scan, stamp, stamp, blue, brake, clear)
+        return course.step(time, (x, y, yaw), 0.0, 0.0, scan, stamp, stamp, blue, brake, clear,
+                           blocks_passed=blocks)
 
     tick(0.0, brake=False)
     assert course.state == 'start_and_brake'
     tick(0.0)
     assert course.state == 'blocks'
-    for i, block_x in enumerate((0.3, 0.8, 1.3)):
-        before = block_x - 0.3
-        block = np.array([[0.29, 0.10], [0.30, 0.11], [0.31, 0.12]])
-        for _ in range(3):
-            tick(before, scan=block)
-        assert course.blocks_passed == i
-        for x in np.linspace(before, block_x + 0.13, 5)[1:]:
-            tick(x)
-        assert course.blocks_passed == i + 1
-        # A reappearing return near the last block does not start a new count.
-        if i < 2:
-            for _ in range(4):
-                tick(x, scan=block - [0.18, 0])
-            assert course.block is None
-            tick(before + 0.5)
+    for passed, x in enumerate((0.42, 0.93, 1.43), start=1):
+        assert course.state == 'blocks'
+        blocks = passed          # BlockPilot reports one more block behind us
+        tick(x)
+        assert course.blocks_passed == passed
 
     assert course.state == 'seek_parking'
     tick(1.58, blue=0.8)
@@ -227,24 +217,15 @@ def test_manual_go_is_not_kept_for_later():
     assert start.course.state == 'wait_green'
 
 
-def test_odometry_jump_cannot_count_a_block_as_passed():
-    course = CheckpointCourse(CheckpointConfig(block_pass_margin_m=0.12), wait_for_green=False)
-    block = np.array([[0.29, 0.10], [0.30, 0.11], [0.31, 0.12]])
+def test_odometry_jump_does_not_count_as_distance():
+    course = CheckpointCourse(CheckpointConfig(), wait_for_green=False)
 
-    def tick(stamp, x, scan=EMPTY):
-        return course.step(stamp * 0.1, (x, 0.0, 0.0), 0.0, 0.0,
-                           scan, stamp, stamp, 0.0, True, False)
+    def tick(stamp, x):
+        return course.step(stamp * 0.1, (x, 0.0, 0.0), 0.0, 0.0, EMPTY, stamp, stamp, 0.0, True, False)
 
     tick(0, 0.0)
-    for stamp in range(1, 4):
-        tick(stamp, 0.0, block)
-    assert course.block is not None
-    assert tick(4, 2.0) is None
+    assert tick(1, 2.0) is None
     assert course.distance_m == 0.0
-    assert course.blocks_passed == 0
-    assert course.state == 'blocks'
-
-    for stamp, x in enumerate((2.15, 2.30, 2.45), start=5):
+    for stamp, x in enumerate((2.15, 2.30, 2.45), start=2):
         tick(stamp, x)
     assert np.isclose(course.distance_m, 0.45)
-    assert course.blocks_passed == 1

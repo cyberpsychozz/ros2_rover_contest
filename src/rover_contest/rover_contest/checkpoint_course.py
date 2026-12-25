@@ -11,9 +11,6 @@ from .track import clamp, local_point, world_points, wrap
 @dataclass(frozen=True)
 class CheckpointConfig:
     green_frames: int = 3
-    block_detect_m: float = 0.60
-    block_pass_margin_m: float = 0.28
-    block_min_spacing_m: float = 0.30
     blocks_timeout_s: float = 120.0
     parking_search_start_m: float = 2.0
     parking_search_limit_m: float = 3.0
@@ -56,10 +53,6 @@ class CheckpointCourse:
         self.manual_go = False
         self.fault = ''
         self.blocks_passed = 0
-        self.block = None
-        self.last_block = None
-        self.candidate = None
-        self.candidate_scans = 0
         self.parking_pose = None
         self.bay = None
         self.bay_candidate = None
@@ -99,45 +92,9 @@ class CheckpointCourse:
             self.manual_go = True
 
     def invalidate_observations(self):
-        self.candidate_scans = self.bay_scans = self.blue_frames = self.gate_scans = 0
+        self.bay_scans = self.blue_frames = self.gate_scans = 0
         self.green_frames = 0
         self.manual_go = False
-
-    def observe_block(self, pose, scan, new_scan):
-        cfg = self.config
-        if self.block is not None:
-            center, heading = self.block
-            advance = np.dot(np.asarray(pose[:2]) - center, heading)
-            if advance >= cfg.block_pass_margin_m:
-                self.blocks_passed += 1
-                self.last_block = self.block
-                self.block = None
-                self.candidate_scans = 0
-            return
-        if not new_scan:
-            return
-
-        x, y = scan.T
-        points = scan[(x >= 0.10) & (x <= cfg.block_detect_m) & (abs(y) <= 0.24)]
-        if len(points):
-            points = points[points[:, 0] <= points[:, 0].min() + 0.10]
-        if len(points) < 3:
-            self.candidate_scans = 0
-            return
-
-        center = world_points([np.median(points, axis=0)], pose)[0]
-        if self.last_block is not None:
-            previous_center, previous_heading = self.last_block
-            if np.dot(center - previous_center, previous_heading) < cfg.block_min_spacing_m:
-                self.candidate_scans = 0
-                return
-        if self.candidate_scans and np.linalg.norm(center - self.candidate) < 0.13:
-            self.candidate_scans += 1
-        else:
-            self.candidate_scans = 1
-        self.candidate = center
-        if self.candidate_scans >= 3:
-            self.block = center, np.array([cos(pose[2]), sin(pose[2])])
 
     def parking_step(self, now, pose, scan, new_scan, stopped):
         cfg = self.config
@@ -203,7 +160,7 @@ class CheckpointCourse:
                 clamp(2.0 * wrap(bay_yaw - pose[2]), -0.35, 0.35))
 
     def step(self, now, pose, linear, angular, scan, scan_stamp, image_stamp, blue_fraction,
-             brake_done, gate_scan_usable, light_green=False):
+             brake_done, gate_scan_usable, light_green=False, blocks_passed=0):
         if self.state in ('fault', 'done'):
             return (0.0, 0.0)
         new_scan = scan_stamp != self.last_scan_stamp
@@ -237,8 +194,8 @@ class CheckpointCourse:
         if self.state == 'start_and_brake' and brake_done:
             self.change('blocks', now)
         elif self.state == 'blocks':
-            self.observe_block(pose, scan, new_scan)
-            if self.blocks_passed == 3:
+            self.blocks_passed = blocks_passed   # counted by BlockPilot, only between the lines
+            if self.blocks_passed >= 3:
                 self.change('seek_parking', now)
             elif now - self.state_since > cfg.blocks_timeout_s:
                 return self.fail('three_blocks_unconfirmed')

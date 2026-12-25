@@ -4,13 +4,15 @@ Publishes geometry_msgs/TwistStamped to /cmd_vel without depending on Pixhawk
 LOCAL_POSITION_NED odometry. Intended for real-robot lane keeping via mavlink_bridge.
 """
 import json
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from math import atan2, isfinite
 from time import monotonic
 
 import cv2 as cv
 import numpy as np
 
+from .block_gap import LANE_WIDTH_M, BlockPilot, something_ahead
 from .checkpoint_course import CheckpointConfig, CheckpointCourse
 from .perception import blocked, scan_points
 from .track import clamp
@@ -248,7 +250,7 @@ class LaneDetector:
 
 # --- Looking further and nearer than the lane-centre rows ------------------------------------
 
-LANE_WIDTH_M = 0.65          # lane width that LaneDetector.expected_width_px was fitted on
+# LANE_WIDTH_M (0.65) is the lane width that LaneDetector.expected_width_px was fitted on.
 MIN_WIDTH_FRAC = 0.55        # narrowest believable lane: 40 cm of 65 cm is 0.62
 CAMERA_X_M = 0.065           # camera position ahead of base_link
 # distance ahead of the camera = CAMERA_DEPTH_K / (row - horizon). Fitted on the lidar distance
@@ -257,6 +259,7 @@ CAMERA_DEPTH_K = 24.8
 WHEEL_HALF_M = 0.11          # outer side of the wheels from the robot's centre line
 GUARD_AHEAD_M = 0.42         # the guard watches lines closer than this
 GUARD_BEHIND_M = -0.12       # ... and until they are safely behind the wheels
+LINES_AHEAD_M = 0.95         # BlockPilot looks for the lines up to here
 
 
 @dataclass
@@ -265,6 +268,10 @@ class RoadView:
     yellow: np.ndarray    # points (x, y) on the inner edge of the yellow (left) line
     white: np.ndarray     # points (x, y) on the inner edge of the white (right) line
     clear_m: float        # how far the road goes on straight ahead of the camera
+    # The same lines up to LINES_AHEAD_M, and (row, left px, right px) where both are visible.
+    yellow_far: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))
+    white_far: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))
+    pairs: np.ndarray = field(default_factory=lambda: np.empty((0, 3)))
 
 
 class RoadScanner:
@@ -290,19 +297,24 @@ class RoadScanner:
         value = hsv[:, :, 2].astype(np.int16)
         yellow, bright = self.detector.line_masks(strip, hsv)
         road = ~(yellow | bright)
-        yellow_pts, white_pts = [], []
+        yellow_pts, white_pts, pairs = [], [], []
         for i in range(len(self.rows)):
-            if CAMERA_X_M + self.depth_m[i] > GUARD_AHEAD_M:
+            if CAMERA_X_M + self.depth_m[i] > LINES_AHEAD_M:
                 break
             left = self._yellow_edge(i, yellow[i], road[i])
             right = self._white_edge(i, left, bright[i], road[i], value[i])
-            if left is not None and self._is_edge(i, left, -1, yellow[i], bright[i], road):
+            left_ok = left is not None and self._is_edge(i, left, -1, yellow[i], bright[i], road)
+            right_ok = right is not None and self._is_edge(i, right, 1, bright[i], bright[i], road)
+            if left_ok:
                 yellow_pts.append(self._to_ground(i, left, w))
-            if right is not None and self._is_edge(i, right, 1, bright[i], bright[i], road):
+            if right_ok:
                 white_pts.append(self._to_ground(i, right, w))
+            if left_ok and right_ok:
+                pairs.append((self.rows[i], left, right))
+        yellow_far, white_far = (drop_lonely(np.array(p).reshape(-1, 2)) for p in (yellow_pts, white_pts))
         return RoadView(
-            drop_lonely(np.array(yellow_pts).reshape(-1, 2)), drop_lonely(np.array(white_pts).reshape(-1, 2)),
-            self._clear_ahead(road),
+            yellow_far[yellow_far[:, 0] <= GUARD_AHEAD_M], white_far[white_far[:, 0] <= GUARD_AHEAD_M],
+            self._clear_ahead(road), yellow_far, white_far, np.array(pairs, float).reshape(-1, 3),
         )
 
     def _to_ground(self, i: int, u: float, w: int) -> tuple[float, float]:
@@ -383,6 +395,34 @@ class RoadScanner:
         return float(last_road)
 
 
+class HorizonFinder:
+    """Measure the camera tilt while the robot waits at the start line.
+
+    The horizon was at picture row 245 on 2026-12-21, but at 253 in run_20261225_152319: the camera
+    gets tilted a little when the robot is handled. That makes a line 0.5 m ahead look 15% closer.
+    On the start straight the lane is known to be 65 cm wide, so the horizon follows from its
+    width in the picture: width = k * (row - horizon).
+    """
+
+    MAX_SHIFT = 15.0   # rows; a bigger change is a mistake and is not used
+
+    def __init__(self, detector: LaneDetector) -> None:
+        self.k, self.normal = detector.lane_width_k, detector.lane_width_y0
+        self.values: deque = deque(maxlen=30)
+
+    def add(self, pairs: np.ndarray) -> float | None:
+        """Give the rows of one picture where both lines are visible; returns the horizon once it is sure."""
+        if len(pairs) < 6:
+            return None
+        rows = pairs[:, 0] - (pairs[:, 2] - pairs[:, 1]) / self.k
+        if np.ptp(rows) > 5.0 or abs(np.median(rows) - self.normal) > self.MAX_SHIFT:
+            return None
+        self.values.append(float(np.median(rows)))
+        if len(self.values) < 10 or np.ptp(self.values) > 3.0:
+            return None
+        return float(np.median(self.values))
+
+
 def drop_lonely(points: np.ndarray, reach_m: float = 0.10) -> np.ndarray:
     """Keep only points with a neighbour in the next row: a line is continuous, glare is not."""
     if len(points) < 2:
@@ -451,15 +491,22 @@ class ShortRangePose:
 
     The heading in /odom sometimes moves while the robot stands still (32 degrees in 30 s in
     run_20261225_152319, while the gyro said it was not turning). Adding up the gyro is better
-    for the few seconds LineMemory needs, but it drifts too: do not use it for longer."""
+    for the few seconds LineMemory needs, but it drifts too: do not use it for longer.
+
+    The gyro reads about 0.014 rad/s at rest (8 degrees in 10 s), so that is learned and subtracted
+    while the wheels stand still."""
 
     def __init__(self) -> None:
         self.pose = (0.0, 0.0, 0.0)
         self.time: float | None = None
+        self.gyro_rest = 0.0
 
     def update(self, v: float, w: float, now: float) -> None:
         dt = 0.0 if self.time is None else min(max(now - self.time, 0.0), 0.3)
         self.time = now
+        if abs(v) < 0.005 and abs(w) < 0.06:
+            self.gyro_rest += min(1.0, dt / 2.0) * (w - self.gyro_rest)
+        w -= self.gyro_rest
         x, y, yaw = self.pose
         middle = yaw + 0.5 * w * dt
         self.pose = (x + v * dt * float(np.cos(middle)), y + v * dt * float(np.sin(middle)), yaw + w * dt)
@@ -644,57 +691,6 @@ def detect_brake_zone(detector: LaneDetector, bgr: np.ndarray, min_frac: float =
     return frac >= min_frac, frac
 
 
-def obstacle_avoid_bias(
-    scan: np.ndarray,
-    lookahead_x: float = 0.75,
-    min_x: float = 0.05,
-    half_width: float = 0.22,
-    prev_bias: float = 0.0,
-    lane_error: float = 0.0,
-) -> float:
-    """Return lateral steering bias in [-1, 1] (+left, -right) to steer around a block ahead.
-
-    Returns 0.0 if no obstacle sits in the forward corridor. Uses `median_y`, open-lane
-    direction (`lane_error`), and `prev_bias` hysteresis so a centered block steers back
-    toward the open lane instead of drifting off the track.
-    """
-    if scan.size == 0:
-        return 0.0
-    x, y = scan[:, 0], scan[:, 1]
-    ahead = (x >= min_x) & (x <= lookahead_x) & (np.abs(y) <= half_width)
-    if not np.any(ahead):
-        return 0.0
-    pts_x = x[ahead]
-    pts_y = y[ahead]
-    if len(pts_x) < 2:
-        return 0.0
-    nearest_x = float(np.min(pts_x))
-    # Focus on the nearest obstacle cluster so a second block further ahead cannot skew median_y.
-    cluster = pts_x <= (nearest_x + 0.18)
-    pts_y = pts_y[cluster]
-    left_pts = int(np.count_nonzero(pts_y > 0.01))
-    right_pts = int(np.count_nonzero(pts_y < -0.01))
-    if max(left_pts, right_pts) < 2 and len(pts_y) < 2:
-        return 0.0
-    urgency = float(clamp((lookahead_x - nearest_x) / max(0.05, lookahead_x - min_x), 0.40, 1.0))
-    # Taper avoidance by lateral clearance: blocks >= 0.20 m to the side are already clear
-    # of the 0.107 m half-width rover, so do not flinch off the lane boundaries.
-    min_abs_y = float(np.min(np.abs(pts_y)))
-    lat_factor = float(clamp((0.20 - min_abs_y) / 0.12, 0.0, 1.0))
-    if lat_factor <= 0.0:
-        return 0.0
-    urgency *= lat_factor
-    median_y = float(np.median(pts_y))
-    # Project lane center into base_link (+y left, +lane_error left): ~0.42 m per unit error.
-    y_lane = 0.42 * float(clamp(lane_error, -1.0, 1.0))
-    obs_rel_lane = median_y - y_lane
-    if abs(obs_rel_lane) < 0.025 and nearest_x < 0.55 and abs(prev_bias) > 0.0:
-        return urgency if prev_bias > 0.0 else -urgency
-    # Obstacle is on the LEFT side of the lane (obs_rel_lane >= 0) => steer RIGHT (-urgency),
-    # Obstacle is on the RIGHT side of the lane (obs_rel_lane < 0) => steer LEFT (+urgency).
-    return -urgency if obs_rel_lane >= 0.0 else urgency
-
-
 def is_stop_blocked(
     scan: np.ndarray,
     stop_dist_m: float = 0.24,
@@ -811,8 +807,6 @@ def main(args=None) -> None:
             self.max_sensor_age_s = float(self.declare_parameter('max_sensor_age_s', 1.5).value)
             self.lane_lost_timeout_s = float(self.declare_parameter('lane_lost_timeout_s', 1.0).value)
             self.avoid_obstacles = bool(self.declare_parameter('avoid_obstacles', True).value)
-            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.68).value)
-            self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.75).value)
             self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.15).value)
             self.stop_dist_m = float(self.declare_parameter('stop_dist_m', 0.20).value)
             self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.115).value)
@@ -863,11 +857,13 @@ def main(args=None) -> None:
             self.last_valid_mono: float | None = None
             self.last_ctrl_mono: float | None = None
             self.scanner = RoadScanner(self.detector)
+            self.horizon = HorizonFinder(self.detector)
+            self.pilot = BlockPilot(self.avoid_speed_cap, self.max_angular)
+            self.pilot_scan_mono = None
             self.reset_lane()
             self.last_det = LaneDetection(False, 0.0, None, 0, 0, [])
             self.reset_brake()
             self.last_brake_frac = 0.0
-            self.prev_avoid_bias = 0.0
             self.control_enabled = False
             self.last_report = 0.0
 
@@ -896,17 +892,31 @@ def main(args=None) -> None:
             self.clear_m = 0.0
             self.guard_push = 0.0
             self.bend_v = self.bend_linear
+            self.pilot.reset()
 
         def watch_lines(self, bgr: np.ndarray, now: float) -> None:
             """Update what we know about both lines: seen now plus remembered under the robot."""
             view = self.scanner.scan(bgr)
             self.clear_m = view.clear_m
+            if not self.control_enabled or (
+                    self.course is not None and self.course.state in ('wait_green', 'start_and_brake')):
+                self.level_camera(view.pairs)
             odom_fresh = self.odom_mono is not None and now - self.odom_mono < 0.3
             pose = self.short_pose.pose if odom_fresh else None
             scan_fresh = self.scan_mono is not None and now - self.scan_mono < 0.5
             scan = self.scan if scan_fresh else np.empty((0, 2))
             self.yellow_points = self.yellow_memory.update(hide_blocks(view.yellow, scan), pose, now)
             self.white_points = self.white_memory.update(hide_blocks(view.white, scan), pose, now)
+            if pose is not None:
+                self.pilot.move(pose)
+                self.pilot.see_lines(hide_blocks(view.yellow_far, scan), hide_blocks(view.white_far, scan), now)
+
+        def level_camera(self, pairs: np.ndarray) -> None:
+            horizon = self.horizon.add(pairs)
+            if horizon is not None and abs(horizon - self.detector.lane_width_y0) > 0.5:
+                self.detector.lane_width_y0 = horizon
+                self.scanner = RoadScanner(self.detector)
+                self.get_logger().info(f'Camera horizon measured at row {horizon:.1f}')
 
         def steer_off_lines(self, w: float, avoiding: bool) -> float:
             """The line guard has the last word on steering, also while going round a block:
@@ -1042,7 +1052,8 @@ def main(args=None) -> None:
             out = TwistStamped()
             out.header.stamp = self.get_clock().now().to_msg()
             out.header.frame_id = self.cmd_frame_id
-            minimum = -self.max_linear if self.course is not None else 0.0
+            backwards_ok = self.course is not None or self.pilot.back_from is not None
+            minimum = -self.max_linear if backwards_ok else 0.0
             out.twist.linear.x = float(clamp(v, minimum, self.max_linear))
             out.twist.angular.z = float(clamp(w, -self.max_angular, self.max_angular))
             self.cmd_pub.publish(out)
@@ -1064,7 +1075,6 @@ def main(args=None) -> None:
             reason = ''
             v = 0.0
             w = 0.0
-            avoid_bias = 0.0
             self.guard_push = 0.0
             if self.brake_state == 'delay' and self.brake_since is not None and (now - self.brake_since) >= self.brake_delay_s:
                 self.brake_state = 'holding'
@@ -1092,6 +1102,7 @@ def main(args=None) -> None:
                         now, self.course_pose, *self.course_velocity, self.scan,
                         self.scan_mono, self.cam_mono, self.blue_fraction,
                         self.brake_state == 'done', self.gate_scan_usable, self.light.green,
+                        self.pilot.passed,
                     )
                     if self.course.state != stage:
                         change = f'Checkpoint: {stage} -> {self.course.state}'
@@ -1103,6 +1114,13 @@ def main(args=None) -> None:
                             self.reset_brake()
                             self.light = LightDetection()
                 avoidance = self.avoid_obstacles and self.course.allow_avoidance
+
+            gap_cmd = None
+            if avoidance and control_ok and sensors_ok and station_cmd is None and odom_age is not None and odom_age < 0.3:
+                self.pilot.move(self.short_pose.pose)
+                gap_cmd = self.pilot.step(
+                    now, self.scan, self.scan_mono != self.pilot_scan_mono, self.course_velocity[0])
+                self.pilot_scan_mono = self.scan_mono
 
             if self.course is not None and not control_ok:
                 reason = 'waiting_for_control'
@@ -1124,7 +1142,6 @@ def main(args=None) -> None:
             elif station_cmd is not None:
                 v, w = station_cmd
                 self.pid.reset()
-                self.prev_avoid_bias = 0.0
                 self.reset_lane()  # parking crosses lines on purpose: do not count it as leaving the lane
                 reason = self.course.fault or self.course.state
                 if blocked(self.scan, v) or (
@@ -1137,6 +1154,13 @@ def main(args=None) -> None:
             elif self.stop_off_lane and self.off_lane.off_lane:
                 reason = 'line_crossed'
                 self.pid.reset()
+            elif gap_cmd is not None:
+                # Passing a block: the pilot knows the lane from memory while the block hides the lines.
+                v, w, reason = gap_cmd
+                if v > 0.0:
+                    w = self.steer_off_lines(w, avoiding=True)
+                self.pid.reset()
+                self.last_valid_mono = now   # give lane keeping a moment to find the lines afterwards
             elif self.tracker.must_stop(now):
                 reason = 'false_lane'
                 self.pid.reset()
@@ -1145,53 +1169,42 @@ def main(args=None) -> None:
                 self.pid.reset()
             else:
                 dt = 0.05 if self.last_ctrl_mono is None else (now - self.last_ctrl_mono)
-                if avoidance:
-                    avoid_bias = obstacle_avoid_bias(
-                        self.scan,
-                        lookahead_x=self.avoid_lookahead_m,
-                        prev_bias=self.prev_avoid_bias,
-                        lane_error=(self.last_det.error if self.last_det.valid else 0.0),
-                    )
-                    self.prev_avoid_bias = avoid_bias
-                lane_weight = max(0.45, 1.0 - 0.55 * abs(avoid_bias)) if abs(avoid_bias) > 0.0 else 1.0
-                eff_error = float(clamp(lane_weight * self.last_det.error + self.avoid_gain * avoid_bias, -1.0, 1.0))
+                eff_error = self.last_det.error
                 w = self.pid.step(eff_error, dt)
                 v = target_linear_speed(eff_error, self.min_linear, self.max_linear, self.slow_factor)
                 target = bend_speed(self.clear_m, self.scanner.limit_m, self.bend_linear, self.max_linear)
                 self.bend_v = ease_speed(target, self.bend_v, dt)
                 v = min(v, self.bend_v)
-                if abs(avoid_bias) > 0.0:
+                if avoidance and something_ahead(self.scan):
                     v = min(v, self.avoid_speed_cap)
-                    reason = 'avoiding_obstacle'
-                w = self.steer_off_lines(w, avoiding=abs(avoid_bias) > 0.0)
+                w = self.steer_off_lines(w, avoiding=False)
                 guard_works = abs(self.guard_push) > 0.10  # less than that is normal lane keeping
                 if guard_works or self.tracker.suspicious:
                     v = min(v, self.bend_linear)  # slower means a tighter turn for the same w
-                    reason = reason or ('line_guard' if guard_works else 'false_lane')
-                if blocked(self.scan, v) or is_stop_blocked(
+                    reason = 'line_guard' if guard_works else 'false_lane'
+                backing = avoidance and self.pilot.back_from is not None
+                if backing or blocked(self.scan, v) or is_stop_blocked(
                     self.scan,
                     stop_dist_m=self.stop_dist_m,
                     half_width=self.stop_half_width_m,
                 ):
-                    if avoidance and abs(avoid_bias) > 0.0:
-                        # Narrow roadwork block near bumper: pivot smoothly toward the free side
-                        # instead of freezing forever; a symmetric wide barrier still triggers stop.
-                        v = 0.0
-                        w = 0.58 if avoid_bias > 0.0 else -0.58
-                        reason = 'avoiding_pivot'
-                    else:
-                        v = 0.0
-                        w = 0.0
-                        reason = 'obstacle'
+                    # Never turn on the spot here: that is how the robot left the lane on 2026-12-25.
+                    v = 0.0
+                    w = 0.0
+                    reason = 'obstacle'
+                    if avoidance and self.pilot.pose is not None:
+                        # Too close to see the lane beside the block: back up a little and look again.
+                        v, w, reason = self.pilot.back_off(now, self.scan, self.course_velocity[0])
                     self.pid.reset()
             self.last_ctrl_mono = now
             self.publish_cmd(v, w)
 
             if now - self.last_report >= 0.4:
+                gap_target = float(self.pilot.blocks[0].target) if gap_cmd is not None and self.pilot.blocks else 0.0
                 report = {
                     'valid': self.last_det.valid,
                     'error': round(self.last_det.error, 3),
-                    'avoid_bias': round(avoid_bias, 3),
+                    'gap_target': round(gap_target, 2),  # m left of the lane centre, 0 = no block near
                     'center_x': None if self.last_det.center_x is None else round(self.last_det.center_x, 1),
                     'rows': self.last_det.rows_used,
                     'both': self.last_det.both_edges_rows,
@@ -1204,6 +1217,7 @@ def main(args=None) -> None:
                     'guard': round(self.guard_push, 2),  # >0: steering left, away from the white line
                     'clear_m': round(self.clear_m, 2),
                     'width_scale': round(self.tracker.width_scale, 2),
+                    'horizon': round(self.detector.lane_width_y0, 1),
                 }
                 if self.course is not None:
                     report.update(

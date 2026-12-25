@@ -27,9 +27,6 @@ lane_follower:
 
     # --- Course geometry ---
     # Starting geometry for AutoRace. Measure these distances on the real track.
-    block_detect_m: 0.60
-    block_pass_margin_m: 0.28
-    block_min_spacing_m: 0.30
     blocks_timeout_s: 120.0
     parking_search_start_m: 2.0
     parking_search_limit_m: 3.0

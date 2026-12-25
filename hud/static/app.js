@@ -137,7 +137,7 @@ function ingest(s) {
 
   const value = (topic, v) => (fresh(s, topic) && isNumber(v) ? v : null);
   run.samples.push({ t: s.t, speed: value('odom', odom.v), speedCmd: value('cmd', cmd.v), turn: value('odom', odom.w),
-                     turnCmd: value('cmd', cmd.w), error: value('lane', lane.error), avoid: value('lane', lane.avoid_bias) });
+                     turnCmd: value('cmd', cmd.w), error: value('lane', lane.error), gap: value('lane', lane.gap_target) });
   while (run.samples.length && run.samples[0].t < s.t - CHART_S) run.samples.shift();
   run.prev = s;
 }
@@ -194,7 +194,7 @@ function drawText(stateAge, realAge) {
   ], stateAge);
   rows('lane', [
     ['Lane found', 'lane', yes(lane.valid)], ['Lane error', 'lane', num(lane.error, 3)],
-    ['Avoidance push', 'lane', num(lane.avoid_bias, 3)], ['Lane centre', 'lane', num(lane.center_x, 0, ' px')],
+    ['Gap beside block', 'lane', num(lane.gap_target, 2, ' m')], ['Lane centre', 'lane', num(lane.center_x, 0, ' px')],
     ['Picture rows used', 'lane', text(lane.rows)], ['Rows with both edges', 'lane', text(lane.both)],
     ['Brake zone', 'lane', text(lane.brake_state)], ['Yellow share', 'lane', num(lane.brake_frac, 3)],
   ], stateAge);
@@ -489,7 +489,7 @@ function tick() {
     drawLidar();
     drawChart('chartSpeed', 'speed, m/s', [['speedCmd', 'commanded', '#ffb03b'], ['speed', 'measured', '#4cc3ff']], 0.2);
     drawChart('chartTurn', 'turn, rad/s', [['turnCmd', 'commanded', '#ffb03b'], ['turn', 'measured', '#4cc3ff']], 0.5);
-    drawChart('chartLane', 'lane', [['error', 'lane error', '#c39bff'], ['avoid', 'avoidance push', '#4fc98a']], 1);
+    drawChart('chartLane', 'lane', [['error', 'lane error', '#c39bff'], ['gap', 'gap beside block, m', '#4fc98a']], 1);
   }
 }
 
