@@ -8,6 +8,7 @@ from rover_contest.lane_follower import (
     detect_brake_zone,
     is_stop_blocked,
     obstacle_avoid_bias,
+    target_linear_speed,
 )
 
 
@@ -115,6 +116,12 @@ def test_obstacle_avoid_uses_nearest_cluster_only():
     assert obstacle_avoid_bias(scan) > 0.0
 
 
+def test_obstacle_avoid_ignores_side_clear_block():
+    # Block sitting safely >= 0.20 m to the side (t=136.9s geometry): must not flinch off lane.
+    side_block = np.array([[0.13, -0.205], [0.14, -0.210], [0.15, -0.215]])
+    assert obstacle_avoid_bias(side_block) == 0.0
+
+
 def test_detect_brake_zone():
     det = LaneDetector()
     # Blue road with no yellow bars -> False
@@ -136,6 +143,13 @@ def test_detector_rejects_teal_start_zone_as_yellow():
     teal = np.full((100, 200, 3), (140, 175, 110), dtype=np.uint8)
     _, ymask, _ = det.masks(teal)
     assert np.count_nonzero(ymask) == 0
+
+
+def test_nonlinear_speed_profile():
+    # Gentle curve stays above 90% of max_linear; sharp turn slows below 50%; extreme clamps to min_linear.
+    assert target_linear_speed(0.20, 0.04, 0.26, 1.85) > 0.90 * 0.26
+    assert target_linear_speed(0.55, 0.04, 0.26, 1.85) < 0.50 * 0.26
+    assert math.isclose(target_linear_speed(0.90, 0.04, 0.26, 1.85), 0.04, abs_tol=1e-9)
 
 
 def test_is_stop_blocked():

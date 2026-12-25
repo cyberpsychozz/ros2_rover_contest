@@ -8,9 +8,9 @@ from launch_ros.substitutions import FindPackageShare
 def generate_launch_description():
     share = FindPackageShare('rover_contest')
     return LaunchDescription([
-        DeclareLaunchArgument('max_linear', default_value='0.18'),
+        DeclareLaunchArgument('max_linear', default_value='0.26'),
         DeclareLaunchArgument('detector_config', default_value=''),
-        DeclareLaunchArgument('brake_delay_s', default_value='0.55'),
+        DeclareLaunchArgument('brake_delay_s', default_value='0.35'),
         DeclareLaunchArgument(
             'checkpoint_config',
             default_value=PathJoinSubstitution([share, 'config', 'checkpoints.yaml']),

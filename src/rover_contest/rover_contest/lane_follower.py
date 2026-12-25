@@ -139,9 +139,9 @@ class LaneDetector:
             road_row = is_road[ry]
             bn_row = bright_neutral[ry]
 
-            # Left yellow tape: compact run (2..45 px) in left 60% with road pixels immediately to its right
-            # (rejects wide horizontal yellow braking bars and background walls/chairs).
-            y_xs = np.flatnonzero(yellow[ry, :int(w * 0.60)])
+            # Left yellow tape: compact run (2..45 px) in left 72% with road pixels immediately to its right
+            # (keeps tracking sharp right turns while rejecting wide horizontal yellow braking bars).
+            y_xs = np.flatnonzero(yellow[ry, :int(w * 0.72)])
             left_x = None
             if len(y_xs) >= 2:
                 splits = np.where(np.diff(y_xs) > 4)[0] + 1
@@ -159,7 +159,7 @@ class LaneDetector:
                 frac = 0.55 if self.use_width_prior else 0.75
                 r_start = max(int(left_x + frac * exp_w), int(w * 0.48))
             else:
-                r_start = int(w * 0.48)
+                r_start = int(w * 0.35)
             r_start = min(r_start, max(6, w - 8))
             xs = np.arange(max(6, r_start), w - 5)
             right_x = None
@@ -283,6 +283,13 @@ def obstacle_avoid_bias(
     if max(left_pts, right_pts) < 2 and len(pts_y) < 2:
         return 0.0
     urgency = float(clamp((lookahead_x - nearest_x) / max(0.05, lookahead_x - min_x), 0.40, 1.0))
+    # Taper avoidance by lateral clearance: blocks >= 0.20 m to the side are already clear
+    # of the 0.107 m half-width rover, so do not flinch off the lane boundaries.
+    min_abs_y = float(np.min(np.abs(pts_y)))
+    lat_factor = float(clamp((0.20 - min_abs_y) / 0.12, 0.0, 1.0))
+    if lat_factor <= 0.0:
+        return 0.0
+    urgency *= lat_factor
     median_y = float(np.median(pts_y))
     # Project lane center into base_link (+y left, +lane_error left): ~0.42 m per unit error.
     y_lane = 0.42 * float(clamp(lane_error, -1.0, 1.0))
@@ -310,6 +317,17 @@ def is_stop_blocked(
     x, y = scan[:, 0], scan[:, 1]
     swept = (x > min_x) & (x < stop_dist_m) & (np.abs(y) <= half_width)
     return int(np.count_nonzero(swept)) >= min_hits
+
+
+def target_linear_speed(
+    eff_error: float,
+    min_linear: float,
+    max_linear: float,
+    slow_factor: float,
+) -> float:
+    """Nonlinear (quadratic) speed profile: stays near max_linear on straights/gentle curves,
+    slows sharply on tight 90-degree turns."""
+    return float(max(min_linear, max_linear * (1.0 - slow_factor * (eff_error * eff_error))))
 
 
 class PidController:
@@ -384,20 +402,20 @@ def main(args=None) -> None:
         def __init__(self) -> None:
             super().__init__('lane_follower')
             self.cmd_frame_id = str(self.declare_parameter('cmd_frame_id', 'base_link').value)
-            self.max_linear = float(self.declare_parameter('max_linear', 0.18).value)
+            self.max_linear = float(self.declare_parameter('max_linear', 0.26).value)
             self.min_linear = float(self.declare_parameter('min_linear', 0.04).value)
             self.max_angular = float(self.declare_parameter('max_angular', 0.85).value)
-            self.slow_factor = float(self.declare_parameter('slow_factor', 1.15).value)
+            self.slow_factor = float(self.declare_parameter('slow_factor', 1.85).value)
             self.max_sensor_age_s = float(self.declare_parameter('max_sensor_age_s', 1.5).value)
             self.lane_lost_timeout_s = float(self.declare_parameter('lane_lost_timeout_s', 1.0).value)
             self.avoid_obstacles = bool(self.declare_parameter('avoid_obstacles', True).value)
-            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.85).value)
+            self.avoid_gain = float(self.declare_parameter('avoid_gain', 0.68).value)
             self.avoid_lookahead_m = float(self.declare_parameter('avoid_lookahead_m', 0.75).value)
-            self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.11).value)
+            self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.15).value)
             self.stop_dist_m = float(self.declare_parameter('stop_dist_m', 0.20).value)
             self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.115).value)
             self.enable_brake_stop = bool(self.declare_parameter('enable_brake_stop', True).value)
-            self.brake_delay_s = float(self.declare_parameter('brake_delay_s', 0.55).value)
+            self.brake_delay_s = float(self.declare_parameter('brake_delay_s', 0.35).value)
             self.brake_hold_s = float(self.declare_parameter('brake_hold_s', 1.5).value)
             self.brake_yellow_frac = float(self.declare_parameter('brake_yellow_frac', 0.20).value)
             self.brake_confirm_frames = int(self.declare_parameter('brake_confirm_frames', 3).value)
@@ -571,9 +589,9 @@ def main(args=None) -> None:
                     )
             det = self.detector.detect(bgr, prev_center_x=self.prev_center_x)
             if det.valid and det.center_x is not None:
-                # Reject single-edge outlier jumps (> 115 px) unless lane has been stale > 0.4s
-                stale = self.last_valid_mono is None or (now - self.last_valid_mono) > 0.4
-                if self.prev_center_x is not None and not stale and det.both_edges_rows == 0 and abs(det.center_x - self.prev_center_x) > 115.0:
+                # Reject single-edge outlier jumps (> 155 px) unless lane has been stale > 0.20s
+                stale = self.last_valid_mono is None or (now - self.last_valid_mono) > 0.20
+                if self.prev_center_x is not None and not stale and det.both_edges_rows == 0 and abs(det.center_x - self.prev_center_x) > 155.0:
                     det = LaneDetection(False, self.last_det.error, self.prev_center_x, det.rows_used, 0, det.samples)
                 else:
                     smooth_cx = det.center_x if stale or self.prev_center_x is None else (0.65 * det.center_x + 0.35 * self.prev_center_x)
@@ -697,10 +715,10 @@ def main(args=None) -> None:
                         lane_error=(self.last_det.error if self.last_det.valid else 0.0),
                     )
                     self.prev_avoid_bias = avoid_bias
-                lane_weight = max(0.15, 1.0 - 0.85 * abs(avoid_bias)) if abs(avoid_bias) > 0.0 else 1.0
+                lane_weight = max(0.45, 1.0 - 0.55 * abs(avoid_bias)) if abs(avoid_bias) > 0.0 else 1.0
                 eff_error = float(clamp(lane_weight * self.last_det.error + self.avoid_gain * avoid_bias, -1.0, 1.0))
                 w = self.pid.step(eff_error, dt)
-                v = max(self.min_linear, self.max_linear * (1.0 - self.slow_factor * abs(eff_error)))
+                v = target_linear_speed(eff_error, self.min_linear, self.max_linear, self.slow_factor)
                 if abs(avoid_bias) > 0.0:
                     v = min(v, self.avoid_speed_cap)
                     reason = 'avoiding_obstacle'
