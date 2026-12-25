@@ -1,127 +1,210 @@
 #!/usr/bin/env bash
-# Launch the full real-robot ROS 2 stack (LiDAR, lane/checkpoints, live_view, and run recorder)
-# from scratch on Orange Pi 5.
-set -euo pipefail
+# Start the rover software on the robot (Orange Pi). Run it on the robot, or from the Mac via ssh.
+#
+#   base          lidar, camera, MAVLink bridge: started once, then left running
+#   driving code  lane_follower, live view, recorder: restarted every time
+#
+# Starting never switches the motors on. Only `--go` does.
+set -eo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LAUNCH_DIR="$REPO_DIR/src/rover_contest/launch"
+LOG_DIR="${ROVER_LOG_DIR:-/tmp}"      # tests replace this
+BASE_ID_FILE="$LOG_DIR/rover_base.id" # what the running base was started from
 
-ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-69}"
-USE_CHECKPOINTS=true
-WAIT_GREEN=false
-RECORD=true
-AUTO_GO=false
-STOP_ONLY=false
+# Patterns for pgrep -f. They match running programs, not an editor with the file open.
+DRIVER_PROCESSES='ros2 launch .*(checkpoints|lane)\.launch\.py|lib/rover_contest/lane_follower|python3 .*tools/(live_view|record_run)\.py'
+BASE_PROCESSES='ros2 launch .*(base|sllidar_c1_launch)(\.launch)?\.py|lib/rover_contest/mavlink_bridge|v4l2_camera_node|sllidar_node'
 
 usage() {
-  cat <<'EOF'
-Usage: ./tools/start_robot.sh [options]
+  cat <<'USAGE'
+Usage: tools/start_robot.sh --practice | --race [options] [name:=value ...]
+       tools/start_robot.sh --go practice | race
+       tools/start_robot.sh --stop
+
+  --practice         Get ready to drive WITHOUT waiting for the traffic light
+  --race             Get ready for a race attempt: wait for green, checkpoints, recording
+  --go MODE          Switch the motors on. MODE must match how the rover was started
+  --stop             Switch control off and stop everything
 
 Options:
-  --no-checkpoints   Launch lane.launch.py without checkpoint course
-  --wait-green       Wait for green traffic light before driving (checkpoints only)
-  --no-wait-green    Start immediately after enable_control (default)
-  --no-record        Skip tools/record_run.py
-  --auto-go          Automatically call /robocar/enable_control {data: true} at the end
-  --stop             Disable control and stop all background robot/recorder processes
-  -h, --help         Show this help
-EOF
+  --restart-base     Also restart lidar, camera and bridge
+  --no-checkpoints   Lane following only (practice only)
+  --no-record        Do not start the recorder (practice only)
+  name:=value        Any argument of lane.launch.py, e.g. max_linear:=0.15
+USAGE
+}
+
+fail() { echo "ERROR: $*" >&2; exit 1; }
+
+MODE=""
+ACTION=start
+RESTART_BASE=false
+CHECKPOINTS=true
+RECORD=true
+LAUNCH_ARGS=()
+
+set_mode() {
+  [[ -z "$MODE" || "$MODE" == "$1" ]] || fail "choose --practice or --race, not both"
+  MODE="$1"
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --no-checkpoints) USE_CHECKPOINTS=false ;;
-    --wait-green)     WAIT_GREEN=true ;;
-    --no-wait-green)  WAIT_GREEN=false ;;
+    --practice)       set_mode practice ;;
+    --race)           set_mode race ;;
+    --go)             ACTION=go; shift; MODE="${1:-}" ;;
+    --stop)           ACTION=stop ;;
+    --restart-base)   RESTART_BASE=true ;;
+    --no-checkpoints) CHECKPOINTS=false ;;
     --no-record)      RECORD=false ;;
-    --auto-go)        AUTO_GO=true ;;
-    --stop)           STOP_ONLY=true ;;
     -h|--help)        usage; exit 0 ;;
-    *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
+    wait_for_green:=*|launch_mavlink:=*|launch_camera:=*|checkpoints:=*)
+      fail "${1%%:=*} is set by the script, use --practice or --race" ;;
+    *:=*)
+      # ros2 launch silently ignores an unknown name, so catch typing mistakes here.
+      grep -q "'${1%%:=*}'" "$LAUNCH_DIR/lane.launch.py" \
+        || fail "lane.launch.py has no argument '${1%%:=*}'"
+      LAUNCH_ARGS+=("$1") ;;
+    *) usage >&2; fail "unknown option $1" ;;
   esac
-  shift
+  shift || true
 done
 
-export ROS_DOMAIN_ID
-source /opt/ros/lyrical/setup.bash
-if [[ -f "$HOME/ardu_ws/install/setup.bash" ]]; then
-  source "$HOME/ardu_ws/install/setup.bash"
+if [[ "$ACTION" != stop && "$MODE" != practice && "$MODE" != race ]]; then
+  usage >&2
+  fail "choose practice or race. There is no default on purpose"
 fi
-source "$REPO_DIR/install/setup.bash"
+if [[ "$MODE" == race ]] && ! { $CHECKPOINTS && $RECORD; }; then
+  fail "--race always uses checkpoints and recording"
+fi
 
-stop_all() {
-  echo "Stopping robot control and background processes (ROS_DOMAIN_ID=$ROS_DOMAIN_ID)..."
-  timeout 4 ros2 service call /robocar/enable_control std_srvs/srv/SetBool "{data: false}" >/dev/null 2>&1 || true
-  # Gracefully interrupt recorder first so JSONL files flush cleanly.
-  ps aux | awk '/record_run\.py/ && !/awk/ {print $2}' | xargs -r kill -INT 2>/dev/null || true
-  sleep 0.5
-  killall -q sllidar_node v4l2_camera_node 2>/dev/null || true
-  ps aux | awk '/(mavlink_bridge|lane_follower|live_view\.py|record_run\.py|ros2 launch)/ && !/awk/ {print $2}' | xargs -r kill 2>/dev/null || true
-  sleep 1
+# shellcheck source=tools/robot-env.bash
+source "$REPO_DIR/tools/robot-env.bash"
+
+ready() { python3 "$REPO_DIR/tools/robot_ready.py" "$@"; }
+
+running() { pgrep -f "$1" >/dev/null; }
+
+# Ask politely first (Ctrl-C signal), so files are closed and the bridge requests Hold.
+stop_processes() {
+  local i
+  pkill -INT -f "$1" || return 0
+  for i in {1..50}; do
+    running "$1" || return 0
+    [[ $i -ne 30 ]] || pkill -TERM -f "$1" || true
+    sleep 0.1
+  done
+  pkill -KILL -f "$1" || true
 }
 
-stop_all
-if $STOP_ONLY; then
-  echo "Stopped."
+# Start in the background so that it survives closing ssh: start LOGFILE COMMAND...
+start() {
+  local log="$1"; shift
+  setsid -f "$@" >"$log" 2>&1 </dev/null
+}
+
+step() { echo "[${SECONDS}s] $*"; }
+
+if [[ "$ACTION" == go ]]; then
+  exec python3 "$REPO_DIR/tools/robot_ready.py" go "$MODE"
+fi
+
+if [[ "$ACTION" == stop ]]; then
+  if running 'lib/rover_contest/mavlink_bridge'; then
+    ready stop || true
+  fi
+  stop_processes "$DRIVER_PROCESSES"
+  stop_processes "$BASE_PROCESSES"
+  rm -f "$BASE_ID_FILE"
+  echo "Everything is stopped."
   exit 0
 fi
 
-echo "Starting sllidar_c1_launch.py..."
-setsid -f ros2 launch sllidar_ros2 sllidar_c1_launch.py \
-  serial_port:=/dev/ttyS0 serial_baudrate:=460800 frame_id:=lidar_link \
-  >/tmp/sllidar.log 2>&1 </dev/null
-
-if $USE_CHECKPOINTS; then
-  echo "Starting checkpoints.launch.py (wait_for_green=$WAIT_GREEN)..."
-  setsid -f ros2 launch rover_contest checkpoints.launch.py \
-    detector_config:="$REPO_DIR/lane_thresholds.yaml" \
-    wait_for_green:="$WAIT_GREEN" \
-    >/tmp/lane.log 2>&1 </dev/null
-else
-  echo "Starting lane.launch.py (no checkpoints)..."
-  setsid -f ros2 launch rover_contest lane.launch.py \
-    detector_config:="$REPO_DIR/lane_thresholds.yaml" \
-    >/tmp/lane.log 2>&1 </dev/null
+# --- 1. never restart anything under a driving rover ---
+BASE_RUNNING=false
+if running 'lib/rover_contest/mavlink_bridge'; then
+  step "Checking that control is off"
+  ready disabled || fail "not touching anything. To stop the rover: tools/start_robot.sh --stop"
+  BASE_RUNNING=true
 fi
 
-echo "Starting live_view.py on port 8080..."
-setsid -f python3 "$REPO_DIR/tools/live_view.py" --port 8080 \
-  >/tmp/live_view.log 2>&1 </dev/null
+step "Stopping the old driving code"
+stop_processes "$DRIVER_PROCESSES"
+# Control could have been switched on a moment ago. Without lane_follower nothing drives now,
+# but the new one would drive at once, so switch control off explicitly.
+if $BASE_RUNNING && running 'lib/rover_contest/mavlink_bridge'; then
+  ready stop || fail "cannot confirm that control is off"
+fi
 
-sleep 5
+# --- 2. base: start it if it is not running or was started from different code ---
+BASE_ID="$(cat "$REPO_DIR/src/rover_contest/rover_contest/mavlink_bridge.py" \
+  "$LAUNCH_DIR/base.launch.py" "$LAUNCH_DIR/lane.launch.py" | sha256sum | cut -c1-16) ${LAUNCH_ARGS[*]}"
+WHY=""
+if $RESTART_BASE; then
+  WHY="you asked for it"
+elif ! running 'lib/rover_contest/mavlink_bridge' || ! running v4l2_camera_node || ! running sllidar_node; then
+  WHY="lidar, camera or bridge is not running"
+elif [[ "$(head -n1 "$BASE_ID_FILE" 2>/dev/null)" != "$BASE_ID" ]]; then
+  WHY="the bridge code, lane.launch.py or the name:=value arguments changed"
+fi
+if [[ -n "$WHY" ]]; then
+  step "RESTARTING BASE (lidar, camera, bridge): $WHY"
+  rm -f "$BASE_ID_FILE"
+  stop_processes "$BASE_PROCESSES"
+  start "$LOG_DIR/sllidar.log" ros2 launch sllidar_ros2 sllidar_c1_launch.py \
+    serial_port:=/dev/ttyS0 serial_baudrate:=460800 frame_id:=lidar_link
+  start "$LOG_DIR/base.log" ros2 launch "$LAUNCH_DIR/base.launch.py" "${LAUNCH_ARGS[@]}"
+  { echo "$BASE_ID"; git -C "$REPO_DIR" rev-parse HEAD; } >"$BASE_ID_FILE"
+else
+  step "Base keeps running"
+fi
 
-RUN_DIR=""
+# --- 3. driving code: start it now, it loads while the sensors wake up ---
+OPTIONS="--$MODE"
+$CHECKPOINTS || OPTIONS+=" --no-checkpoints"
+OPTIONS+=" ${LAUNCH_ARGS[*]}"
+DRIVE_ARGS=(launch_mavlink:=false launch_camera:=false
+  detector_config:="$REPO_DIR/lane_thresholds.yaml" "${LAUNCH_ARGS[@]}")
+step "Starting the driving code"
+if $CHECKPOINTS; then
+  WAIT_GREEN=false
+  [[ "$MODE" != race ]] || WAIT_GREEN=true
+  start "$LOG_DIR/lane.log" ros2 launch rover_contest checkpoints.launch.py \
+    "${DRIVE_ARGS[@]}" wait_for_green:="$WAIT_GREEN"
+else
+  start "$LOG_DIR/lane.log" ros2 launch rover_contest lane.launch.py "${DRIVE_ARGS[@]}"
+fi
+start "$LOG_DIR/live_view.log" python3 "$REPO_DIR/tools/live_view.py" --port 8080
 if $RECORD; then
-  RUN_DIR="$HOME/runs/run_$(date +%Y%m%d_%H%M%S)"
-  echo "Starting record_run.py -> $RUN_DIR"
-  setsid -f python3 "$REPO_DIR/tools/record_run.py" "$RUN_DIR" \
-    >/tmp/record_run.log 2>&1 </dev/null
+  # nice: when the processor is busy, driving goes first.
+  start "$LOG_DIR/record_run.log" nice -n 10 python3 "$REPO_DIR/tools/record_run.py" "$HOME/runs" \
+    --options="${OPTIONS% }" --base-commit="$(tail -n1 "$BASE_ID_FILE")"
 fi
 
-echo "Requesting Guided=15..."
-timeout 6 ros2 service call /robocar/set_guided std_srvs/srv/Trigger "{}" || true
-sleep 2
-
-echo "=== MAVLINK STATUS ==="
-timeout 5 ros2 topic echo --once --full-length /mavlink/status || true
-echo "=== LANE STATUS ==="
-timeout 5 ros2 topic echo --once --full-length /lane/status || true
-
-IP="$(hostname -I | awk '{print $1}')"
-echo ""
-echo "Live view : http://${IP:-10.2.9.64}:8080"
-if [[ -n "$RUN_DIR" ]]; then
-  echo "Recording : $RUN_DIR"
+step "Waiting for lidar, camera and Pixhawk"
+ready base || fail "the base is not ready, see MISSING above. Fix it and run again with --restart-base"
+step "Waiting for lane_follower"
+ready driver || { tail -n 15 "$LOG_DIR/lane.log"; fail "the driving code did not start"; }
+if $RECORD && ! running 'python3 .*tools/record_run\.py'; then
+  tail -n 5 "$LOG_DIR/record_run.log"
+  echo "WARNING: THE RECORDER IS NOT RUNNING"
 fi
-echo "Logs      : /tmp/sllidar.log /tmp/lane.log /tmp/live_view.log /tmp/record_run.log"
 
-if $AUTO_GO; then
-  echo "Auto-enabling control..."
-  timeout 6 ros2 service call /robocar/enable_control std_srvs/srv/SetBool "{data: true}"
+step "Ready"
+echo
+echo "############################################"
+if [[ "$MODE" == race ]]; then
+  echo "##   RACE: waits for the GREEN light      ##"
 else
-  echo ""
-  echo "Start driving:"
-  echo "  ROS_DOMAIN_ID=$ROS_DOMAIN_ID ros2 service call /robocar/enable_control std_srvs/srv/SetBool \"{data: true}\""
+  echo "##   PRACTICE: does NOT wait for green    ##"
 fi
-echo "Stop everything:"
-echo "  $REPO_DIR/tools/start_robot.sh --stop"
+echo "############################################"
+echo "Commit    : $(git -C "$REPO_DIR" log -1 --format='%h %s')"
+echo "Motors    : OFF. To drive: tools/start_robot.sh --go $MODE"
+if $RECORD; then
+  echo "Recording : every attempt goes to its own folder in ~/runs"
+fi
+echo "Disk free : $(df -h "$HOME" | awk 'NR==2 {print $4}')"
+echo "Live view : http://$(hostname -I | awk '{print $1}'):8080"
+echo "Logs      : $LOG_DIR/{sllidar,base,lane,live_view,record_run}.log"
