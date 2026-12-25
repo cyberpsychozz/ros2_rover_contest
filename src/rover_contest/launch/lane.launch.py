@@ -16,6 +16,7 @@ def _create_nodes(context):
     avoid_obstacles = LaunchConfiguration('avoid_obstacles').perform(context).lower() == 'true'
     enable_brake_stop = LaunchConfiguration('enable_brake_stop').perform(context).lower() == 'true'
     detector_config = LaunchConfiguration('detector_config').perform(context)
+    checkpoint_config = LaunchConfiguration('checkpoint_config').perform(context)
     return [
         Node(
             package='rover_contest',
@@ -67,7 +68,8 @@ def _create_nodes(context):
                 'avoid_obstacles': avoid_obstacles,
                 'enable_brake_stop': enable_brake_stop,
                 'max_sensor_age_s': 1.5,
-            }] + ([detector_config] if detector_config else []),
+            }] + ([detector_config] if detector_config else [])
+               + ([checkpoint_config, {'checkpoints': True}] if checkpoint_config else []),
         ),
     ]
 
@@ -88,5 +90,6 @@ def generate_launch_description():
         DeclareLaunchArgument('avoid_obstacles', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('enable_brake_stop', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('detector_config', default_value='', description='Threshold tuner ROS YAML file'),
+        DeclareLaunchArgument('checkpoint_config', default_value='', description='Optional checkpoint course ROS YAML file'),
         OpaqueFunction(function=_create_nodes),
     ])

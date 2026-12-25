@@ -1,0 +1,22 @@
+lane_follower:
+  ros__parameters:
+    # Starting geometry for AutoRace. Measure these distances on the real track.
+    block_detect_m: 0.60
+    block_pass_margin_m: 0.28
+    block_min_spacing_m: 0.30
+    blocks_timeout_s: 120.0
+    parking_search_start_m: 2.0
+    parking_search_limit_m: 3.0
+    parking_blue_fraction: 0.45
+    parking_first_bay_m: 0.83
+    parking_bay_spacing_m: 0.54
+    parking_occupied_lateral_m: 0.83
+    parking_depth_m: 0.67
+    parking_speed: 0.07
+    parking_timeout_s: 60.0
+    gate_search_start_m: 2.4
+    gate_search_limit_m: 4.7
+    gate_stop_m: 0.32
+    gate_half_width_m: 0.15
+    gate_wait_timeout_s: 30.0
+    finish_distance_m: 3.3

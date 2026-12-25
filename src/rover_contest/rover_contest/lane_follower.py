@@ -5,11 +5,13 @@ LOCAL_POSITION_NED odometry. Intended for real-robot lane keeping via mavlink_br
 """
 import json
 from dataclasses import dataclass
+from math import atan2, isfinite
 from time import monotonic
 
 import cv2 as cv
 import numpy as np
 
+from .checkpoint_course import CheckpointConfig, CheckpointCourse
 from .perception import blocked, scan_points
 from .track import clamp
 
@@ -358,6 +360,7 @@ def main(args=None) -> None:
     import rclpy
     from cv_bridge import CvBridge, CvBridgeError
     from geometry_msgs.msg import TwistStamped
+    from nav_msgs.msg import Odometry
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, LaserScan
@@ -384,6 +387,20 @@ def main(args=None) -> None:
             self.brake_hold_s = float(self.declare_parameter('brake_hold_s', 1.5).value)
             self.brake_yellow_frac = float(self.declare_parameter('brake_yellow_frac', 0.20).value)
             self.brake_confirm_frames = int(self.declare_parameter('brake_confirm_frames', 3).value)
+            checkpoints = self.declare_parameter('checkpoints', False).value
+            self.course = None
+            if checkpoints:
+                self.enable_brake_stop = True
+                self.course = CheckpointCourse(CheckpointConfig(**{
+                    name: self.declare_parameter(name, value).value
+                    for name, value in vars(CheckpointConfig()).items()
+                }))
+            self.course_pose = (0.0, 0.0, 0.0)
+            self.course_velocity = (0.0, 0.0)
+            self.odom_mono = None
+            self.mavlink_mono = None
+            self.blue_fraction = 0.0
+            self.gate_scan_usable = False
 
             defaults = vars(LaneDetector())
             self.detector = LaneDetector(**{
@@ -420,6 +437,8 @@ def main(args=None) -> None:
             self.create_subscription(Image, '/camera/image_raw', self.on_image, qos_profile_sensor_data)
             self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
             self.create_subscription(String, '/mavlink/status', self.on_mavlink_status, 10)
+            if self.course is not None:
+                self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
             self.create_timer(0.05, self.tick)
             self.get_logger().info(
                 f'Lane follower started (ROI={self.detector.roi_y_start}..{self.detector.roi_y_end}, '
@@ -431,11 +450,16 @@ def main(args=None) -> None:
                 enabled = bool(json.loads(msg.data).get('enabled', False))
             except Exception:
                 return
+            self.mavlink_mono = monotonic()
             # Arm braking-zone stop fresh on every start; never consume it while disarmed/disabled!
             if enabled and not self.control_enabled and self.enable_brake_stop:
                 self.brake_state = 'armed'
                 self.brake_frames = 0
                 self.brake_since = None
+                if self.course is not None:
+                    self.course.reset()
+                    self.pid.reset()
+                    self.prev_avoid_bias = 0.0
                 self.get_logger().info('Control enabled: braking-zone stop armed')
             elif not enabled and self.control_enabled and self.enable_brake_stop:
                 self.brake_state = 'armed'
@@ -447,6 +471,29 @@ def main(args=None) -> None:
             if msg.ranges and msg.angle_increment > 0 and not all(np.isnan(msg.ranges)):
                 self.scan = scan_points(msg)
                 self.scan_mono = monotonic()
+                if self.course is not None:
+                    if len(self.scan) < 3:
+                        self.scan_mono = None
+                    x, y = self.scan.T
+                    cfg = self.course.config
+                    # Require actual returns down the centre beyond the arm before
+                    # accepting that it lifted. An empty scan cannot open the gate.
+                    beyond_gate = (x >= cfg.gate_stop_m) & (abs(y) <= cfg.gate_half_width_m)
+                    self.gate_scan_usable = np.count_nonzero(beyond_gate) >= 3
+
+        def on_odom(self, msg: Odometry) -> None:
+            p = msg.pose.pose.position
+            q = msg.pose.pose.orientation
+            v, w = msg.twist.twist.linear.x, msg.twist.twist.angular.z
+            if not all(isfinite(value) for value in (p.x, p.y, q.x, q.y, q.z, q.w, v, w)):
+                return
+            norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w
+            if not 0.99 <= norm <= 1.01:
+                return
+            yaw = atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+            self.course_pose = (p.x, p.y, yaw)
+            self.course_velocity = (v, w)
+            self.odom_mono = monotonic()
 
         def on_image(self, msg: Image) -> None:
             try:
@@ -456,6 +503,14 @@ def main(args=None) -> None:
                 return
             now = monotonic()
             self.cam_mono = now
+            if self.course is not None and self.course.state == 'seek_parking':
+                h, w = bgr.shape[:2]
+                band = bgr[h * 2 // 3:h * 7 // 8, w // 4:w * 3 // 4]
+                if band.size:
+                    road_mask, _, _ = self.detector.masks(band)
+                    self.blue_fraction = float(np.count_nonzero(road_mask)) / road_mask.size
+                else:
+                    self.blue_fraction = 0.0
             if self.control_enabled and self.brake_state == 'armed':
                 is_brake, frac = detect_brake_zone(self.detector, bgr, min_frac=self.brake_yellow_frac)
                 self.last_brake_frac = frac
@@ -494,7 +549,8 @@ def main(args=None) -> None:
             out = TwistStamped()
             out.header.stamp = self.get_clock().now().to_msg()
             out.header.frame_id = self.cmd_frame_id
-            out.twist.linear.x = float(clamp(v, 0.0, self.max_linear))
+            minimum = -self.max_linear if self.course is not None else 0.0
+            out.twist.linear.x = float(clamp(v, minimum, self.max_linear))
             out.twist.angular.z = float(clamp(w, -self.max_angular, self.max_angular))
             self.cmd_pub.publish(out)
 
@@ -506,6 +562,11 @@ def main(args=None) -> None:
                 cam_age is not None and cam_age < self.max_sensor_age_s
                 and scan_age is not None and scan_age < self.max_sensor_age_s
             )
+            odom_age = None if self.odom_mono is None else now - self.odom_mono
+            control_ok = (
+                self.control_enabled and self.mavlink_mono is not None
+                and now - self.mavlink_mono < self.max_sensor_age_s
+            )
 
             reason = ''
             v = 0.0
@@ -516,7 +577,30 @@ def main(args=None) -> None:
                 self.brake_since = now
                 self.pid.reset()
 
-            if not sensors_ok:
+            station_cmd = None
+            avoidance = self.avoid_obstacles
+            if self.course is not None:
+                avoidance = avoidance and self.course.allow_avoidance
+                sensors_ok = sensors_ok and odom_age is not None and odom_age < 0.5
+                if not sensors_ok or not control_ok:
+                    self.course.invalidate_observations()
+                else:
+                    stage = self.course.state
+                    station_cmd = self.course.step(
+                        now, self.course_pose, *self.course_velocity, self.scan,
+                        self.scan_mono, self.cam_mono, self.blue_fraction,
+                        self.brake_state == 'done', self.gate_scan_usable,
+                    )
+                    avoidance = self.avoid_obstacles and self.course.allow_avoidance
+                    if self.course.state != stage:
+                        self.get_logger().info(f'Checkpoint: {stage} -> {self.course.state}')
+                        self.pid.reset()
+                        self.prev_avoid_bias = 0.0
+
+            if self.course is not None and not control_ok:
+                reason = 'waiting_for_control'
+                self.pid.reset()
+            elif not sensors_ok:
                 reason = 'waiting_for_fresh_sensors'
                 self.pid.reset()
             elif self.brake_state == 'holding':
@@ -527,12 +611,22 @@ def main(args=None) -> None:
                 if self.brake_since is not None and (now - self.brake_since) >= self.brake_hold_s:
                     self.brake_state = 'done'
                     self.get_logger().info('Braking hold complete; resuming lane keeping')
+            elif station_cmd is not None:
+                v, w = station_cmd
+                reason = self.course.fault or self.course.state
+                if blocked(self.scan, v) or (
+                    v > 0 and is_stop_blocked(self.scan, self.stop_dist_m, half_width=self.stop_half_width_m)
+                ) or (
+                    v < 0 and is_stop_blocked(-self.scan, self.stop_dist_m, half_width=self.stop_half_width_m)
+                ):
+                    v, w = 0.0, 0.0
+                    reason = 'parking_path_blocked'
             elif self.last_valid_mono is None or (now - self.last_valid_mono) > self.lane_lost_timeout_s:
                 reason = 'lane_lost'
                 self.pid.reset()
             else:
                 dt = 0.05 if self.last_ctrl_mono is None else (now - self.last_ctrl_mono)
-                if self.avoid_obstacles:
+                if avoidance:
                     avoid_bias = obstacle_avoid_bias(
                         self.scan,
                         lookahead_x=self.avoid_lookahead_m,
@@ -550,7 +644,7 @@ def main(args=None) -> None:
                     stop_dist_m=self.stop_dist_m,
                     half_width=self.stop_half_width_m,
                 ):
-                    if self.avoid_obstacles and abs(avoid_bias) > 0.0:
+                    if avoidance and abs(avoid_bias) > 0.0:
                         # Narrow roadwork block near bumper: pivot smoothly toward the free side
                         # instead of freezing forever; a symmetric wide barrier still triggers stop.
                         v = 0.0
@@ -579,6 +673,16 @@ def main(args=None) -> None:
                     'ages_s': {'camera': cam_age, 'scan': scan_age},
                     'reason': reason,
                 }
+                if self.course is not None:
+                    report.update(
+                        checkpoint=self.course.state,
+                        checkpoint_fault=self.course.fault,
+                        blocks_passed=self.course.blocks_passed,
+                        odom_distance_m=round(self.course.distance_m, 2),
+                        parking_blue_fraction=round(self.blue_fraction, 3),
+                        parking_bay=self.course.bay,
+                    )
+                    report['ages_s']['odom'] = None if odom_age is None else round(odom_age, 3)
                 self.status_pub.publish(String(data=json.dumps(report)))
                 self.last_report = now
 
