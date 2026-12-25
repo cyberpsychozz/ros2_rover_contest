@@ -71,8 +71,14 @@ lane_follower:
     enable_brake_stop: true
     brake_yellow_frac: 0.20       # share of yellow in the picture that means "braking zone"
     brake_confirm_frames: 3       # ... in this many pictures in a row
-    brake_delay_s: 0.35           # drive on for this long before stopping
-    brake_hold_s: 1.5             # stand for this long
+    brake_before_end_m: 0.18      # stop the wheel axle this far before the end of the zone (0.36 long). SIM
+    brake_blind_m: 0.45           # zone seen but its bars not measured: stop after this distance. SIM
+    brake_hold_s: 1.8             # stand still for this long; the rules ask for 1.0
+    brake_wait_still_s: 3.0       # go on after this extra time even if the wheels still report movement
+
+    # --- Stopping at a place (braking zone, gate, parking) --------------------------------------
+    stop_roll_s: 0.9              # the robot rolls on for speed x this. Stops too late: raise it. SIM
+    stop_slow_down: 0.6           # speed allowed per metre that is left. SIM
 
     # --- Roadwork blocks (block_gap.py) --------------------------------------------------------
     avoid_obstacles: true

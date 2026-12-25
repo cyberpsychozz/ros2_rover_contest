@@ -172,9 +172,12 @@ def test_braking_stop_is_kept_until_green(drive):
 
         # The stop still works in the real braking zone.
         robot.frame(road(braking_bars=True), count=8)
-        assert robot.node.brake_state == 'holding'
+        assert robot.node.brake.state == 'approach'     # these wheels stand still, so it never gets there
+        robot.node.brake.remaining_m = 0.0
+        robot.frame(road(), count=1)
+        assert robot.node.brake.state == 'holding'
         assert robot.speed == (0.0, 0.0)
-        robot.frame(road(), count=12)
+        robot.frame(road(), count=14)
         assert robot.status['checkpoint'] == 'blocks'
     drive(scenario)
 

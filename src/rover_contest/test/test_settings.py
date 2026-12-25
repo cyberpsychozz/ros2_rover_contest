@@ -36,7 +36,7 @@ def test_bridge_reads_every_setting_and_nothing_else():
 
 def test_whole_numbers_work_for_decimal_settings(drive):  # noqa: F811
     def scenario(robot):
-        assert robot.node.brake_hold_s == 2.0 and isinstance(robot.node.brake_hold_s, float)
+        assert robot.node.brake.config.brake_hold_s == 2.0 and isinstance(robot.node.brake.config.brake_hold_s, float)
         assert robot.node.light_config.light_blob_min_px == 40
     drive(scenario, **{**ROBOT_PARAMS, 'brake_hold_s': 2, 'light_blob_min_px': 40.0})
 

@@ -13,10 +13,12 @@ import cv2 as cv
 import numpy as np
 
 from .block_gap import BlockConfig, BlockPilot, something_ahead
+from .brake_zone import BrakeConfig, BrakeStop, last_bar
 from .checkpoint_course import CheckpointConfig, CheckpointCourse
 from .geometry import CAMERA_DEPTH_K, CAMERA_X_M, LANE_WIDTH_M, WHEEL_HALF_M
 from .perception import blocked, scan_points
 from .track import clamp
+from .stopping import StopConfig
 from .traffic_light import LightConfig, LightDetection, find_green_light
 
 
@@ -831,10 +833,8 @@ def main(args=None) -> None:
             self.stop_dist_m = setting('stop_dist_m', 0.20)
             self.stop_half_width_m = setting('stop_half_width_m', 0.115)
             self.enable_brake_stop = setting('enable_brake_stop', True)
-            self.brake_delay_s = setting('brake_delay_s', 0.35)
-            self.brake_hold_s = setting('brake_hold_s', 1.5)
-            self.brake_yellow_frac = setting('brake_yellow_frac', 0.20)
-            self.brake_confirm_frames = setting('brake_confirm_frames', 3)
+            self.stop_config = config(StopConfig)
+            self.brake = BrakeStop(config(BrakeConfig), self.stop_config, self.min_linear, self.max_linear)
             checkpoints = setting('checkpoints', False)
             self.course = None
             if checkpoints:
@@ -942,13 +942,11 @@ def main(args=None) -> None:
         def reset_brake(self) -> None:
             """Arm the braking-zone stop, or keep it off until the rover really starts."""
             if not self.enable_brake_stop:
-                self.brake_state = 'done'
+                self.brake.reset('done')
             elif self.course is not None and self.course.state == 'wait_green':
-                self.brake_state = 'waiting'
+                self.brake.reset('waiting')
             else:
-                self.brake_state = 'armed'
-            self.brake_frames = 0
-            self.brake_since: float | None = None
+                self.brake.reset('armed')
 
         def on_go(self, _req, resp):
             resp.success = False
@@ -979,7 +977,7 @@ def main(args=None) -> None:
                     self.course.reset()
                     self.blue_fraction = 0.0
                 self.reset_brake()
-                self.get_logger().info(f'Control enabled: braking-zone stop {self.brake_state}')
+                self.get_logger().info(f'Control enabled: braking-zone stop {self.brake.state}')
             elif not enabled and self.control_enabled and self.enable_brake_stop:
                 self.reset_brake()
             self.control_enabled = enabled
@@ -1033,19 +1031,15 @@ def main(args=None) -> None:
                     self.blue_fraction = float(np.count_nonzero(road_mask)) / road_mask.size
                 else:
                     self.blue_fraction = 0.0
-            if self.control_enabled and self.brake_state == 'armed':
-                is_brake, frac = detect_brake_zone(self.detector, bgr, min_frac=self.brake_yellow_frac)
-                self.last_brake_frac = frac
-                self.brake_frames = self.brake_frames + 1 if is_brake else 0
-                if self.brake_frames >= self.brake_confirm_frames:
-                    self.brake_state = 'delay' if self.brake_delay_s > 0.0 else 'holding'
-                    self.brake_since = now
-                    if self.brake_state == 'holding':
-                        self.pid.reset()
-                    self.get_logger().info(
-                        f'Braking zone confirmed (yellow_frac={frac:.2f}); '
-                        f'delay={self.brake_delay_s:.2f}s, hold={self.brake_hold_s:.1f}s'
-                    )
+            if self.control_enabled and self.brake.state in ('armed', 'approach'):
+                _, self.last_brake_frac = detect_brake_zone(self.detector, bgr)
+                bar = None
+                if bgr.shape[:2] == (480, 640):
+                    hsv = cv.cvtColor(bgr, cv.COLOR_BGR2HSV)
+                    bar = last_bar(self.detector.line_masks(bgr, hsv)[0], hsv[:, :, 2], self.detector.lane_width_y0)
+                if self.brake.see(self.last_brake_frac, bar):
+                    self.get_logger().info(f'Braking zone confirmed (yellow_frac={self.last_brake_frac:.2f}), '
+                                           f'stop in {self.brake.remaining_m:.2f} m')
             det = self.detector.detect(bgr, self.tracker.center_x, self.tracker.width_scale)
             det = self.tracker.update(det, now, self.detector, bgr.shape[1])
             if det.valid:
@@ -1089,23 +1083,25 @@ def main(args=None) -> None:
             v = 0.0
             w = 0.0
             self.guard_push = 0.0
-            if self.brake_state == 'delay' and self.brake_since is not None and (now - self.brake_since) >= self.brake_delay_s:
-                self.brake_state = 'holding'
-                self.brake_since = now
-                self.pid.reset()
+            odom_fresh = odom_age is not None and odom_age < 0.5
+            brake_limit = None
+            if control_ok:
+                was_holding = self.brake.state == 'holding'
+                brake_limit = self.brake.step(now, self.course_velocity[0] if odom_fresh else None)
+                if was_holding and self.brake.state == 'done':
+                    self.get_logger().info('Braking hold complete; resuming lane keeping')
 
             station_cmd = None
             avoidance = self.avoid_obstacles
             checkpoint_wait = ''
             if self.course is not None:
-                odom_ok = odom_age is not None and odom_age < 0.5
                 checkpoint_scan_ok = len(self.scan) >= 3
                 if self.course.requires_odom_to_drive:
-                    if not odom_ok:
+                    if not odom_fresh:
                         checkpoint_wait = 'waiting_for_checkpoint_odom'
                     elif not checkpoint_scan_ok:
                         checkpoint_wait = 'waiting_for_checkpoint_scan'
-                self.sensors_ok = sensors_ok and odom_ok and checkpoint_scan_ok
+                self.sensors_ok = sensors_ok and odom_fresh and checkpoint_scan_ok
                 self.control_ok = control_ok
                 if not (self.sensors_ok and control_ok):
                     self.course.invalidate_observations()
@@ -1114,7 +1110,7 @@ def main(args=None) -> None:
                     station_cmd = self.course.step(
                         now, self.course_pose, *self.course_velocity, self.scan,
                         self.scan_mono, self.cam_mono, self.blue_fraction,
-                        self.brake_state == 'done', self.gate_scan_usable, self.light.green,
+                        self.brake.state == 'done', self.gate_scan_usable, self.light.green,
                         self.pilot.passed,
                     )
                     if self.course.state != stage:
@@ -1141,14 +1137,9 @@ def main(args=None) -> None:
             elif not sensors_ok:
                 reason = 'waiting_for_fresh_sensors'
                 self.pid.reset()
-            elif self.brake_state == 'holding':
-                v = 0.0
-                w = 0.0
+            elif brake_limit == 0.0:
                 reason = 'brake_hold'
                 self.pid.reset()
-                if self.brake_since is not None and (now - self.brake_since) >= self.brake_hold_s:
-                    self.brake_state = 'done'
-                    self.get_logger().info('Braking hold complete; resuming lane keeping')
             elif checkpoint_wait:
                 reason = checkpoint_wait
                 self.pid.reset()
@@ -1191,6 +1182,8 @@ def main(args=None) -> None:
                 v = min(v, self.bend_v)
                 if avoidance and something_ahead(self.scan, self.block_config.block_see_m):
                     v = min(v, self.avoid_speed_cap)
+                if brake_limit is not None:
+                    v = min(v, brake_limit)
                 w = self.steer_off_lines(w, avoiding=False)
                 guard_works = abs(self.guard_push) > 0.10  # less than that is normal lane keeping
                 if guard_works or self.tracker.suspicious:
@@ -1224,7 +1217,8 @@ def main(args=None) -> None:
                     'both': self.last_det.both_edges_rows,
                     'v': round(v, 3),
                     'w': round(w, 3),
-                    'brake_state': self.brake_state,
+                    'brake_state': self.brake.state,
+                    'brake_m': None if self.brake.remaining_m is None else round(self.brake.remaining_m, 2),
                     'brake_frac': round(self.last_brake_frac, 3),
                     'ages_s': {'camera': cam_age, 'scan': scan_age},
                     'reason': reason,

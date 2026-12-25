@@ -55,7 +55,7 @@ DT, ModelRover, controller = motors.DT, motors.ModelRover, motors.controller
 
 PX_PER_M, MAP_X0, MAP_Y0 = 200, 2.6, 2.35
 OUTSIDE, FLOOR, ROAD, START, BRAKE, BAY, BAY_LINE, WHITE, YELLOW = range(9)
-COLORS = np.array([(200, 205, 205), (207, 217, 217), (95, 68, 42), (120, 125, 60), (70, 100, 130),
+COLORS = np.array([(200, 205, 205), (207, 217, 217), (95, 68, 42), (120, 125, 60), (84, 105, 118),
                    (165, 90, 50), (225, 225, 220), (235, 235, 235), (90, 190, 235)], np.uint8)
 HORIZON, CAMERA_Z = 245.4, 0.103
 PX_AT_1M = 7.131 / LANE_WIDTH_M * CAMERA_DEPTH_K   # picture width of 1 m, seen from 1 m away
@@ -224,8 +224,9 @@ class Lap:
         self.odom = np.zeros(3)
         self.camera_period = 1.0 / camera_hz
         self.keep_track, self.track = keep_track, []
-        self.notes = dict(line=[], hit=[], brake_stop_s=0.0, park_s=0.0, bay=None, gate_stop_m=None,
+        self.notes = dict(line=[], hit=[], brake_stop_s=0.0, brake_at=None, park_s=0.0, bay=None, gate_stop_m=None,
                           passed_gate=False, finished=None, stopped_after_finish=False, stages=[])
+        self.gate_t = None
         self.travelled = self.stopped_s = self.waiting_s = self.t = 0.0
 
     def move(self):
@@ -274,8 +275,12 @@ class Lap:
                 notes['hit'].append((name, *where))
         still = abs(self.real) < 0.005 and abs(self.w) < 0.02
         self.stopped_s = self.stopped_s + DT if still else 0.0
+        if self.gate_t is None and x > -1.26:
+            self.gate_t = self.t          # the first gate, 16 cm after the start line
         if 1.12 < x < 1.48 and y < -1.4:
             notes['brake_stop_s'] = max(notes['brake_stop_s'], round(self.stopped_s, 1))
+            if notes['brake_at'] is None and self.stopped_s > 0.1:
+                notes['brake_at'] = (round(self.t - self.gate_t, 1), round(float(x - 1.12), 2))
         if (world.ground(outline)[0] == BAY).mean() > 0.99 or (
                 (outline[:, 1] > 0.48).all() and (abs(outline[:, 0] + 0.95) < 0.53).all()):
             notes['bay'] = 'left' if x < -0.95 else 'right'
@@ -334,7 +339,7 @@ class Lap:
                     self.track.append((round(self.t, 2), *self.pose.round(3).tolist(), round(self.real, 3), status))
                 if self.stage and node.control_enabled and self.t > 0.5:
                     node.course.change(self.stage, clock.now)   # start in the middle of the lap
-                    node.brake_state, self.stage = 'done', None
+                    node.brake.state, self.stage = 'done', None
             self.judge()
             self.t += DT
             if until is not None and until(self):
