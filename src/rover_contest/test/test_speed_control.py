@@ -7,8 +7,10 @@ still a model: it overestimates distances by about 20%, and says nothing about s
 import math
 import time
 from collections import deque
+from pathlib import Path
 
 import pytest
+import yaml
 
 from rover_contest.mavlink_bridge import MavlinkBridgeNode, SpeedController, clamp
 
@@ -55,8 +57,12 @@ ROVERS = {
 
 
 def controller(**changes):
-    return SpeedController(**{**dict(thrust_per_ms=0.67, max_thrust=0.85, gain=4.0,
-                                     integral=6.0, start_thrust=0.70, brake_thrust=0.30), **changes})
+    path = Path(__file__).parents[1] / 'config' / 'settings.yaml'
+    values = yaml.safe_load(path.read_text(encoding='utf-8'))['mavlink_bridge']['ros__parameters']
+    names = dict(thrust_per_ms='thrust_per_ms', max_thrust='max_thrust', gain='speed_gain', integral='speed_integral',
+                 start_thrust='start_thrust', brake_thrust='brake_thrust', start_boost_s='start_boost_s',
+                 brake_until='brake_until', brake_max_s='brake_max_s')
+    return SpeedController(**{**{name: values[setting] for name, setting in names.items()}, **changes})
 
 
 def drive(rover, control, *plan):

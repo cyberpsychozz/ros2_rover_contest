@@ -26,9 +26,10 @@ class FakeNode:
     params = {}
 
     def __init__(self, _name):
-        self.sent, self.services = {}, {}
+        self.sent, self.services, self.declared = {}, {}, {}
 
-    def declare_parameter(self, name, default):
+    def declare_parameter(self, name, default, _descriptor=None):
+        self.declared[name] = default
         return SimpleNamespace(value=self.params.get(name, default))
 
     def create_publisher(self, _type, topic, _qos):
@@ -117,6 +118,7 @@ def make_drive(monkeypatch):
             'rclpy.qos': {'qos_profile_sensor_data': None},
             'cv_bridge': {'CvBridge': lambda: bridge, 'CvBridgeError': RuntimeError},
             'geometry_msgs': {}, 'geometry_msgs.msg': {'TwistStamped': Message},
+            'rcl_interfaces': {}, 'rcl_interfaces.msg': {'ParameterDescriptor': Message},
             'nav_msgs': {}, 'nav_msgs.msg': {'Odometry': Message},
             'sensor_msgs': {}, 'sensor_msgs.msg': {'Image': Message, 'LaserScan': Message},
             'std_msgs': {}, 'std_msgs.msg': {'String': Message},

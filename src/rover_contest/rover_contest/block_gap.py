@@ -14,14 +14,35 @@ from math import cos, sin
 
 import numpy as np
 
+from .geometry import FRONT_M, HALF_WIDTH_M, LANE_WIDTH_M, REAR_M
 from .track import clamp, wrap
 
-LANE_WIDTH_M = 0.65
 HALF_LANE = LANE_WIDTH_M / 2
-FRONT_M, REAR_M, HALF_WIDTH_M = 0.100, -0.179, 0.110   # robot outline in base_link
-MIN_CLEARANCE_M = 0.02      # a gap must leave at least this much on both sides
-BLOCK_CLEARANCE_M = 0.09    # in a wide gap: this far from the block, no need to go farther
-BLOCK_DEPTH_M = 0.085       # the lidar sees only the near face
+BLOCK_DEPTH_M = 0.085       # size of the real block; the lidar sees only the near face
+
+
+@dataclass(frozen=True)
+class BlockConfig:
+    """Everything that can be tuned here. The values used on the robot are in config/settings.yaml,
+    where each one is explained."""
+    block_start_m: float = 0.75
+    block_approach_m: float = 0.25
+    block_lookahead_m: float = 0.18
+    block_clearance_m: float = 0.09
+    block_min_clearance_m: float = 0.02
+    block_fix_side_m: float = 0.60
+    block_max_heading: float = 0.60
+    block_confirm_scans: int = 3
+    block_stop_m: float = 0.13
+    block_back_m: float = 0.12
+    block_back_speed: float = 0.10
+    block_max_tries: int = 6
+    block_see_m: float = 0.65
+    lane_memory_m: float = 0.70
+    lane_memory_s: float = 8.0
+    lane_memory_max_turn: float = 0.08
+    lane_memory_near_m: float = 0.60
+    lane_memory_outvote: int = 4
 
 
 @dataclass(frozen=True)
@@ -93,14 +114,10 @@ class StraightLane:
     The blocks stand on a straight, so the direction of the lane is nearly constant there. A picture
     that shows another direction already looks into the next bend and is not used. But the memory may
     be the wrong one (a straight piece of the zigzag looks like a lane too), so it can be outvoted:
-    OUTVOTE pictures in a row that agree with each other replace it."""
+    lane_memory_outvote pictures in a row that agree with each other replace it."""
 
-    KEEP_M, KEEP_S = 0.70, 8.0   # how far and how long to trust it without seeing a line
-    MAX_TURN = 0.08              # rad, largest difference from the average direction so far
-    NEAR_M = 0.60                # once the lane is known, look no farther than this
-    OUTVOTE = 4
-
-    def __init__(self):
+    def __init__(self, config=BlockConfig()):
+        self.config = config
         self.clear()
 
     def clear(self):
@@ -112,7 +129,7 @@ class StraightLane:
     def update(self, yellow, white, pose, travelled, now):
         near = self.local(pose, travelled, now)
         if self.pictures > 10:
-            yellow, white = (line[line[:, 0] < self.NEAR_M] for line in (yellow, white))
+            yellow, white = (line[line[:, 0] < self.config.lane_memory_near_m] for line in (yellow, white))
         fit = fit_lane(yellow, white, near)
         if fit is None:
             return self._outvote(yellow, white, near, pose, travelled, now)
@@ -122,7 +139,7 @@ class StraightLane:
         direction = pose[2] + fit.heading
         if near is None:
             self.average = direction
-        elif self.pictures > 10 and abs(direction - self.average) > self.MAX_TURN:
+        elif self.pictures > 10 and abs(direction - self.average) > self.config.lane_memory_max_turn:
             return self._outvote(yellow, white, near, pose, travelled, now)
         self.votes = 0
         self.pictures += 1
@@ -145,7 +162,7 @@ class StraightLane:
         middle = pose[1] * cos(direction) - pose[0] * sin(direction) - fit.offset
         same = self.votes and abs(direction - self.rival[0]) < 0.06 and abs(middle - self.rival[1]) < 0.05
         self.rival, self.votes = (direction, middle), self.votes + 1 if same else 1
-        if self.votes < self.OUTVOTE:
+        if self.votes < self.config.lane_memory_outvote:
             return near
         self.votes, self.pictures, self.average = 0, 1, direction
         self._remember(fit, pose, travelled, now)
@@ -155,7 +172,8 @@ class StraightLane:
         """The remembered lane seen from the present pose, or None if it is too old."""
         if self.point is None:
             return None
-        if travelled - self.seen_at > self.KEEP_M or now - self.seen_time > self.KEEP_S:
+        if (travelled - self.seen_at > self.config.lane_memory_m
+                or now - self.seen_time > self.config.lane_memory_s):
             self.clear()
             return None
         dx, dy = pose[0] - self.point[0], pose[1] - self.point[1]
@@ -185,11 +203,13 @@ def find_blocks(scan, lane, ahead=1.10, behind=-0.45):
                   float(g[:, 1].min()), float(g[:, 1].max())) for g in groups if len(g) >= 4]
 
 
-def find_gap(block, side=0, clearance=MIN_CLEARANCE_M):
+def find_gap(block, side=0, clearance=BlockConfig.block_min_clearance_m,
+             from_block=BlockConfig.block_clearance_m):
     """Return (side, where to drive), side +1 for the gap on the left, or None if we do not fit.
 
     side: the gap we expect or have already chosen. It is kept as long as the robot fits through it.
-    clearance: free space the gap must leave on both sides."""
+    clearance: free space the gap must leave on both sides.
+    from_block: in a wide gap stay this far from the block, there is no need to go farther."""
     left, right = HALF_LANE - block.left, block.right + HALF_LANE
     needed = 2 * (HALF_WIDTH_M + clearance)
     if not side or (left if side > 0 else right) < needed:
@@ -197,11 +217,11 @@ def find_gap(block, side=0, clearance=MIN_CLEARANCE_M):
     width = left if side > 0 else right
     if width < needed:
         return None
-    from_block = min(width / 2, HALF_WIDTH_M + BLOCK_CLEARANCE_M)
-    return side, block.left + from_block if side > 0 else block.right - from_block
+    middle = min(width / 2, HALF_WIDTH_M + from_block)
+    return side, block.left + middle if side > 0 else block.right - middle
 
 
-def something_ahead(scan, distance=0.65):
+def something_ahead(scan, distance=BlockConfig.block_see_m):
     """Anything roughly in front of the robot, whether we know the lane or not."""
     return len(scan) > 0 and np.count_nonzero(
         (scan[:, 0] > FRONT_M) & (scan[:, 0] < distance) & (np.abs(scan[:, 1]) < 0.20)) >= 3
@@ -227,7 +247,7 @@ def drives_into(scan, v, w, distance, margin=0.01):
 class TrackedBlock:
     place: np.ndarray     # middle of the block in the frame of ShortRangePose
     seen: int = 0         # number of scans
-    side: int = 0         # the gap we use, fixed when the block is closer than FIX_SIDE_M
+    side: int = 0         # the gap we use, fixed when the block is closer than block_fix_side_m
     target: float = 0.0   # where to drive, across the lane
     fits: bool = True
 
@@ -235,22 +255,12 @@ class TrackedBlock:
 class BlockPilot:
     """Steer past the blocks. step() returns (v, w, reason), or None when there is no block to pass."""
 
-    MAX_TRIES = 6          # then stay: whatever stands there is not a block we can pass
-    CONFIRM = 3            # scans before a block counts
-    FIX_SIDE_M = 0.60      # farther away the lane may still look crooked, so the side may change
-    START_M = 0.75         # take over from lane keeping this far from a block
-    LOOKAHEAD_M = 0.18
-    APPROACH_M = 0.25      # length of the way from the middle of the lane to the first gap
-    MAX_HEADING = 0.60     # rad: never turn farther from the lane direction than this
-    STOP_M = 0.13          # stop if the way is not free for this long; also covers the roll after a stop
-    BACK_M, BACK_SPEED = 0.12, 0.10
-
-    def __init__(self, speed=0.15, max_angular=0.85):
-        self.speed, self.max_angular = speed, max_angular
+    def __init__(self, speed=0.15, max_angular=0.85, config=BlockConfig()):
+        self.speed, self.max_angular, self.config = speed, max_angular, config
         self.reset()
 
     def reset(self):
-        self.lane = StraightLane()
+        self.lane = StraightLane(self.config)
         self.blocks = []
         self.passed = 0
         self.travelled = 0.0
@@ -274,7 +284,7 @@ class BlockPilot:
         for block in list(self.blocks):
             if self._to_robot(block.place)[0] + BLOCK_DEPTH_M / 2 < REAR_M:   # the rear is past it
                 self.blocks.remove(block)
-                self.passed += block.seen >= self.CONFIRM
+                self.passed += block.seen >= self.config.block_confirm_scans
                 self.tries, self.last_side = 0, block.side
         lane = self.lane.local(self.pose, self.travelled, now)
         if lane is None:
@@ -283,8 +293,8 @@ class BlockPilot:
         if new_scan:
             self._track(find_blocks(scan, lane), lane)
         ahead = [(lane.to_lane(self._to_robot(block.place))[0, 0], block)
-                 for block in self.blocks if block.seen >= self.CONFIRM]
-        if not ahead or min(along for along, _ in ahead) > self.START_M:
+                 for block in self.blocks if block.seen >= self.config.block_confirm_scans]
+        if not ahead or min(along for along, _ in ahead) > self.config.block_start_m:
             return None
         ahead.sort(key=lambda item: item[0])
         w = self._steer(lane, ahead)
@@ -294,7 +304,7 @@ class BlockPilot:
     def _clearance(self):
         """Every failed try asks for less room. Standing in front of a block until the time is over
         costs the rest of the lap, brushing against it costs 3 points."""
-        return MIN_CLEARANCE_M - 0.01 * min(self.tries, 3)
+        return self.config.block_min_clearance_m - 0.01 * min(self.tries, 3)
 
     def _to_robot(self, place):
         dx, dy = place[0] - self.pose[0], place[1] - self.pose[1]
@@ -318,8 +328,8 @@ class BlockPilot:
             else:
                 continue   # something appeared beside or behind us: not a block we came up to
             track.seen += 1
-            side = track.side if block.start < self.FIX_SIDE_M else self._expected_side(track)
-            gap = find_gap(block, side, self._clearance)
+            side = track.side if block.start < self.config.block_fix_side_m else self._expected_side(track)
+            gap = find_gap(block, side, self._clearance, self.config.block_clearance_m)
             track.fits = gap is not None
             if gap is not None:
                 side, target = gap
@@ -329,26 +339,27 @@ class BlockPilot:
 
     def _expected_side(self, track):
         """The rules say that the blocks alternate. This is only a hint, find_gap() checks it."""
-        nearer = [b for b in self.blocks if b is not track and b.seen >= self.CONFIRM
+        nearer = [b for b in self.blocks if b is not track and b.seen >= self.config.block_confirm_scans
                   and self._to_robot(b.place)[0] < self._to_robot(track.place)[0]]
         return -nearer[-1].side if nearer else -self.last_side
 
     def _steer(self, lane, ahead):
-        """Pure pursuit: aim at the point of the wanted path that is LOOKAHEAD_M in front of us."""
+        """Pure pursuit: aim at the point of the wanted path that is block_lookahead_m in front of us."""
         way = [(along + shift, b.target) for along, b in ahead for shift in (-0.09, 0.06)]
         if ahead[0][0] > 0.0:                             # stay in the middle until it is time to turn
-            way.insert(0, (way[0][0] - self.APPROACH_M, 0.0))
+            way.insert(0, (way[0][0] - self.config.block_approach_m, 0.0))
         way.append((way[-1][0] + 0.25, 0.0))              # after the last block back to the middle
-        across = float(np.interp(self.LOOKAHEAD_M, *zip(*way)))
-        x, y = lane.to_robot(self.LOOKAHEAD_M, across)
+        lookahead = self.config.block_lookahead_m
+        across = float(np.interp(lookahead, *zip(*way)))
+        x, y = lane.to_robot(lookahead, across)
         w = self.speed * 2.0 * y / (x * x + y * y)
-        if abs(lane.heading) > self.MAX_HEADING and w * lane.heading < 0:
+        if abs(lane.heading) > self.config.block_max_heading and w * lane.heading < 0:
             w = 0.0                                        # already turned far enough away from the lane
         return float(clamp(w, -self.max_angular, self.max_angular))
 
     def back_off(self, now, scan, speed_now):
         """Something is right in front of us and we do not know the lane: stop, back up, look again."""
-        if self.tries >= self.MAX_TRIES and self.back_from is None:
+        if self.tries >= self.config.block_max_tries and self.back_from is None:
             return 0.0, 0.0, 'obstacle'
         v, w, reason = self._go_or_stop(now, scan, Lane(0.0, 0.0), 0.0, speed_now, fits=False)
         return v, w, 'obstacle' if v == 0.0 else reason
@@ -361,17 +372,17 @@ class BlockPilot:
         if self.back_from is not None:
             # Turn towards the lane direction on the way back, so that the next try starts straighter.
             back_w = clamp(1.5 * lane.heading, -0.2, 0.2)
-            enough = self.travelled - self.back_from >= self.BACK_M
+            enough = self.travelled - self.back_from >= self.config.block_back_m
             behind = scan[scan[:, 0] < 0.0]
-            if enough or drives_into(behind, -self.BACK_SPEED, back_w, 0.08, margin):
+            if enough or drives_into(behind, -self.config.block_back_speed, back_w, 0.08, margin):
                 self.back_from = None
             else:
-                return -self.BACK_SPEED, back_w * rolling, 'backing_off'
+                return -self.config.block_back_speed, back_w * rolling, 'backing_off'
         if fits:
             # If this turn would touch a block, take the closest one that does not.
             for change in (0.0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45, 0.6, -0.6):
                 turn = clamp(w + change, -self.max_angular, self.max_angular)
-                if not drives_into(scan, self.speed, turn, self.STOP_M - 0.03 * min(self.tries, 3), margin):
+                if not drives_into(scan, self.speed, turn, self.config.block_stop_m - 0.03 * min(self.tries, 3), margin):
                     self.stuck_since = None
                     return self.speed, clamp(turn * rolling, -self.max_angular, self.max_angular), 'passing_block'
         if self.stuck_since is None or abs(speed_now) > 0.02:

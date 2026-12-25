@@ -121,7 +121,7 @@ ssh <робот> '<папка>/tools/start_robot.sh --race'
 `start_robot.sh` делит программы на две части. **База** (лидар, камера, MAVLink-мост)
 запускается один раз и работает дальше. **Код движения** (`lane_follower`, просмотр,
 запись) перезапускается каждый раз. База перезапускается сама, если изменился код моста,
-`lane.launch.py` или аргументы `имя:=значение`; скрипт пишет об этом `RESTARTING BASE`.
+`lane.launch.py`, блоки `/**` и `mavlink_bridge` в `settings.yaml` или аргументы `имя:=значение`; скрипт пишет об этом `RESTARTING BASE`.
 Если датчик молчит, скрипт называет его в строке `MISSING`. Почините и добавьте
 `--restart-base`.
 
@@ -149,6 +149,21 @@ source tools/robot-env.bash && python3 tools/record_run.py --now
 source tools/robot-env.bash
 ```
 
+### Настройки
+
+Все настраиваемые числа реального робота — в одном файле
+[`settings.yaml`](../src/rover_contest/config/settings.yaml), с пояснением у каждого.
+
+- Изменить насовсем: поправить файл и снова запустить `tools/start_robot.sh`. Сборка не нужна.
+- Только на один запуск: `tools/start_robot.sh --practice max_linear:=0.25 kp:=1.2`.
+  Опечатка в имени — ошибка, а не тихий пропуск.
+- Второй набор: скопировать файл и запустить с `settings:=/путь/к/копии.yaml`.
+- Какие значения были в заезде: `params` в `meta.json` этой записи.
+
+Отдельно лежат только цвета разметки (`lane_thresholds.yaml`, их пишет `tune_lane.py`) и
+измеренные размеры робота и камеры (`rover_contest/geometry.py`). Тест `test_settings.py`
+проверяет, что программы читают каждое имя из файла и что ни одно не забыто.
+
 ### Заезд по разметке с чекпоинтами
 
 `checkpoints.launch.py` запускает один `lane_follower`, камеру и MAVLink-мост.
@@ -165,8 +180,7 @@ ros2 launch rover_contest checkpoints.launch.py detector_config:="$PWD/lane_thre
 
 Для старта используйте те же сервисы `set_guided`, `check_ready` и
 `enable_control`, что описаны ниже. Сервис `/race/start` относится только к
-сценарию по карте. Максимальная команда скорости по умолчанию — `max_linear` в
-`lane.launch.py` (0,26 м/с на 25.12.2026). Реальная скорость отличается от команды.
+сценарию по карте.
 
 #### Старт и отсчёт пути
 
@@ -212,7 +226,7 @@ ros2 launch rover_contest checkpoints.launch.py detector_config:="$PWD/lane_thre
 > Пороги подобраны по кадрам двух заездов с настоящим светофором: зелёный и
 > красный проверены, жёлтый — нет. Детектор смотрит только в левую половину
 > кадра, где светофор стоял в обоих заездах. Если его переставят направо,
-> поставьте `light_x_max: 640` в `checkpoints.yaml`.
+> поставьте `light_x_max: 640` в `settings.yaml`.
 
 **Ручной старт**, если зелёный горит, а робот стоит. Работает только в этапе
 `wait_green` при включённом управлении и свежих датчиках:
@@ -282,9 +296,9 @@ python3 tools/save_frames.py cycle --count 200 --every 0.2 --timeout 60
   Финишный створ камерой не распознаётся.
 
 Геометрия клеток, интервалы поиска и расстояние до финиша задаются в
-[`checkpoints.yaml`](../src/rover_contest/config/checkpoints.yaml).
+[`settings.yaml`](../src/rover_contest/config/settings.yaml).
 Начальные значения нужно сверить на полигоне. Свою копию можно передать
-через `checkpoint_config:=/путь/к/файлу.yaml`. Прекратить движение можно через
+через `settings:=/путь/к/файлу.yaml`. Прекратить движение можно через
 `/robocar/set_hold`.
 
 #### Этапы и причины остановки

@@ -22,8 +22,9 @@ from types import ModuleType, SimpleNamespace
 import cv2 as cv
 import numpy as np
 import pytest
+import yaml
 
-from rover_contest.lane_follower import CAMERA_DEPTH_K, CAMERA_X_M, LANE_WIDTH_M
+from rover_contest.geometry import CAMERA_DEPTH_K, CAMERA_X_M, LANE_WIDTH_M
 
 from test_wait_green_node import FakeNode, Message, make_drive
 
@@ -31,7 +32,7 @@ from test_wait_green_node import FakeNode, Message, make_drive
 def import_motor_model():
     """test_speed_control imports the bridge, which imports ROS. Lend it empty stand-ins if needed."""
     names = {'geometry_msgs.msg': ('TransformStamped', 'TwistStamped'), 'nav_msgs.msg': ('Odometry',),
-             'rclpy.node': ('Node',), 'rclpy.qos': ('qos_profile_sensor_data',), 'sensor_msgs.msg': ('LaserScan',),
+             'rcl_interfaces.msg': ('ParameterDescriptor',), 'rclpy.node': ('Node',), 'rclpy.qos': ('qos_profile_sensor_data',), 'sensor_msgs.msg': ('LaserScan',),
              'std_msgs.msg': ('String',), 'std_srvs.srv': ('SetBool', 'Trigger'), 'tf2_ros': ('TransformBroadcaster',)}
     lent = {}
     if importlib.util.find_spec('rclpy') is None:
@@ -360,9 +361,14 @@ def drive_lap(world, params=None, seconds=240.0, until=None, **lap):
     return result[0].notes, result[0]
 
 
-# What lane.launch.py and checkpoints.launch.py give the node on the robot.
-ROBOT_PARAMS = dict(min_linear=0.10, max_linear=0.30, bend_linear=0.20, max_angular=0.85, kp=1.40, ki=0.0,
-                    kd=0.18, wait_for_green=False)
+def robot_settings():
+    """config/settings.yaml: the simulator drives with the same values as the robot."""
+    path = Path(__file__).parents[1] / 'config' / 'settings.yaml'
+    content = yaml.safe_load(path.read_text(encoding='utf-8'))
+    return {**content['/**']['ros__parameters'], **content['lane_follower']['ros__parameters']}
+
+
+ROBOT_PARAMS = {**robot_settings(), 'wait_for_green': False}
 
 
 def points(notes, occupied):

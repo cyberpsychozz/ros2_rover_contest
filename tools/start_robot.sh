@@ -9,6 +9,7 @@ set -eo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAUNCH_DIR="$REPO_DIR/src/rover_contest/launch"
+SETTINGS="$REPO_DIR/src/rover_contest/config/settings.yaml"
 LOG_DIR="${ROVER_LOG_DIR:-/tmp}"      # tests replace this
 BASE_ID_FILE="$LOG_DIR/rover_base.id" # what the running base was started from
 
@@ -31,7 +32,10 @@ Options:
   --restart-base     Also restart lidar, camera and bridge
   --no-checkpoints   Lane following only (practice only)
   --no-record        Do not start the recorder (practice only)
-  name:=value        Any argument of lane.launch.py, e.g. max_linear:=0.15
+  name:=value        Any name from settings.yaml, for this start only, e.g. max_linear:=0.15
+  settings:=FILE     Use another settings file
+
+All tuning values: src/rover_contest/config/settings.yaml
 USAGE
 }
 
@@ -61,11 +65,8 @@ while [[ $# -gt 0 ]]; do
     -h|--help)        usage; exit 0 ;;
     wait_for_green:=*|launch_mavlink:=*|launch_camera:=*|checkpoints:=*)
       fail "${1%%:=*} is set by the script, use --practice or --race" ;;
-    *:=*)
-      # ros2 launch silently ignores an unknown name, so catch typing mistakes here.
-      grep -q "'${1%%:=*}'" "$LAUNCH_DIR/lane.launch.py" \
-        || fail "lane.launch.py has no argument '${1%%:=*}'"
-      LAUNCH_ARGS+=("$1") ;;
+    settings:=*)      SETTINGS="$(realpath "${1#*:=}")" || fail "no settings file ${1#*:=}" ;;
+    *:=*)             LAUNCH_ARGS+=("$1") ;;
     *) usage >&2; fail "unknown option $1" ;;
   esac
   shift || true
@@ -77,6 +78,15 @@ if [[ "$ACTION" != stop && "$MODE" != practice && "$MODE" != race ]]; then
 fi
 if [[ "$MODE" == race ]] && ! { $CHECKPOINTS && $RECORD; }; then
   fail "--race always uses checkpoints and recording"
+fi
+
+if [[ "$ACTION" == start ]]; then
+  [[ -f "$SETTINGS" ]] || fail "no settings file $SETTINGS"
+  for arg in "${LAUNCH_ARGS[@]}"; do
+    # ros2 launch silently ignores an unknown name, so catch typing mistakes here.
+    grep -Eq "^ +${arg%%:=*}:" "$SETTINGS" || grep -q "'${arg%%:=*}'" "$LAUNCH_DIR/lane.launch.py" \
+      || fail "there is no setting '${arg%%:=*}' in $SETTINGS"
+  done
 fi
 
 # shellcheck source=tools/robot-env.bash
@@ -138,15 +148,18 @@ if $BASE_RUNNING && running 'lib/rover_contest/mavlink_bridge'; then
 fi
 
 # --- 2. base: start it if it is not running or was started from different code ---
-BASE_ID="$(cat "$REPO_DIR/src/rover_contest/rover_contest/mavlink_bridge.py" \
-  "$LAUNCH_DIR/base.launch.py" "$LAUNCH_DIR/lane.launch.py" | sha256sum | cut -c1-16) ${LAUNCH_ARGS[*]}"
+# Of the settings only the blocks that the bridge reads count, without comments.
+BASE_ID="$( { cat "$REPO_DIR/src/rover_contest/rover_contest/mavlink_bridge.py" \
+    "$LAUNCH_DIR/base.launch.py" "$LAUNCH_DIR/lane.launch.py"
+  awk '/^[^ #]/ {on = ($1 == "/**:" || $1 == "mavlink_bridge:")} on {sub(/ *#.*/, ""); print}' "$SETTINGS"
+  } | sha256sum | cut -c1-16) ${LAUNCH_ARGS[*]}"
 WHY=""
 if $RESTART_BASE; then
   WHY="you asked for it"
 elif ! running 'lib/rover_contest/mavlink_bridge' || ! running v4l2_camera_node || ! running sllidar_node; then
   WHY="lidar, camera or bridge is not running"
 elif [[ "$(head -n1 "$BASE_ID_FILE" 2>/dev/null)" != "$BASE_ID" ]]; then
-  WHY="the bridge code, lane.launch.py or the name:=value arguments changed"
+  WHY="the bridge code, its settings, lane.launch.py or the name:=value arguments changed"
 fi
 if [[ -n "$WHY" ]]; then
   step "RESTARTING BASE (lidar, camera, bridge): $WHY"
@@ -154,7 +167,7 @@ if [[ -n "$WHY" ]]; then
   stop_processes "$BASE_PROCESSES"
   start "$LOG_DIR/sllidar.log" ros2 launch sllidar_ros2 sllidar_c1_launch.py \
     serial_port:=/dev/ttyS0 serial_baudrate:=460800 frame_id:=lidar_link
-  start "$LOG_DIR/base.log" ros2 launch "$LAUNCH_DIR/base.launch.py" "${LAUNCH_ARGS[@]}"
+  start "$LOG_DIR/base.log" ros2 launch "$LAUNCH_DIR/base.launch.py" settings:="$SETTINGS" "${LAUNCH_ARGS[@]}"
   { echo "$BASE_ID"; git -C "$REPO_DIR" rev-parse HEAD; } >"$BASE_ID_FILE"
 else
   step "Base keeps running"
@@ -164,7 +177,8 @@ fi
 OPTIONS="--$MODE"
 $CHECKPOINTS || OPTIONS+=" --no-checkpoints"
 OPTIONS+=" ${LAUNCH_ARGS[*]}"
-DRIVE_ARGS=(launch_mavlink:=false launch_camera:=false
+[[ "$SETTINGS" == "$REPO_DIR"/src/* ]] || OPTIONS+=" settings:=$SETTINGS"
+DRIVE_ARGS=(launch_mavlink:=false launch_camera:=false settings:="$SETTINGS"
   detector_config:="$REPO_DIR/lane_thresholds.yaml" "${LAUNCH_ARGS[@]}")
 step "Starting the driving code"
 if $CHECKPOINTS; then

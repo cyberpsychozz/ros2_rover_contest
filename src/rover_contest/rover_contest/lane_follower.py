@@ -12,8 +12,9 @@ from time import monotonic
 import cv2 as cv
 import numpy as np
 
-from .block_gap import LANE_WIDTH_M, BlockPilot, something_ahead
+from .block_gap import BlockConfig, BlockPilot, something_ahead
 from .checkpoint_course import CheckpointConfig, CheckpointCourse
+from .geometry import CAMERA_DEPTH_K, CAMERA_X_M, LANE_WIDTH_M, WHEEL_HALF_M
 from .perception import blocked, scan_points
 from .track import clamp
 from .traffic_light import LightConfig, LightDetection, find_green_light
@@ -252,13 +253,25 @@ class LaneDetector:
 
 # LANE_WIDTH_M (0.65) is the lane width that LaneDetector.expected_width_px was fitted on.
 MIN_WIDTH_FRAC = 0.55        # narrowest believable lane: 40 cm of 65 cm is 0.62
-CAMERA_X_M = 0.065           # camera position ahead of base_link
-# distance ahead of the camera = CAMERA_DEPTH_K / (row - horizon). Fitted on the lidar distance
-# to the blocks in run_20261225_152319, frames 124-130 (spread about 5%).
-CAMERA_DEPTH_K = 24.8
-WHEEL_HALF_M = 0.11          # outer side of the wheels from the robot's centre line
-GUARD_AHEAD_M = 0.42         # the guard watches lines closer than this
-GUARD_BEHIND_M = -0.12       # ... and until they are safely behind the wheels
+
+
+@dataclass(frozen=True)
+class LaneConfig:
+    """Details of lane keeping that can be tuned. The values used on the robot are in
+    config/settings.yaml, where each one is explained."""
+    guard_ahead_m: float = 0.42
+    line_memory_s: float = 3.0
+    line_memory_m: float = 0.60
+    false_lane_jump_px: float = 155.0
+    false_lane_stop_s: float = 0.5
+    false_lane_accept_s: float = 1.5
+    bend_near_m: float = 0.55
+    speed_up_per_s: float = 0.20
+    horizon_max_shift: float = 15.0
+
+
+GUARD_AHEAD_M = LaneConfig.guard_ahead_m
+GUARD_BEHIND_M = -0.12       # the guard watches lines until they are safely behind the wheels
 LINES_AHEAD_M = 0.95         # BlockPilot looks for the lines up to here
 
 
@@ -277,8 +290,9 @@ class RoadView:
 class RoadScanner:
     """Measure the lines on the ground from 13 cm to 1.2 m ahead of the camera."""
 
-    def __init__(self, detector: LaneDetector, near_m=0.13, far_m=1.20, step_m=0.03) -> None:
-        self.detector = detector
+    def __init__(self, detector: LaneDetector, near_m=0.13, far_m=1.20, step_m=0.03,
+                 guard_ahead_m=GUARD_AHEAD_M) -> None:
+        self.detector, self.guard_ahead_m = detector, guard_ahead_m
         # Rows evenly spaced on the ground. Far away several steps fall on one row, hence unique().
         depth = np.arange(near_m, far_m + 1e-6, step_m)
         rows = np.rint(detector.lane_width_y0 + CAMERA_DEPTH_K / depth).astype(int)
@@ -313,7 +327,7 @@ class RoadScanner:
                 pairs.append((self.rows[i], left, right))
         yellow_far, white_far = (drop_lonely(np.array(p).reshape(-1, 2)) for p in (yellow_pts, white_pts))
         return RoadView(
-            yellow_far[yellow_far[:, 0] <= GUARD_AHEAD_M], white_far[white_far[:, 0] <= GUARD_AHEAD_M],
+            yellow_far[yellow_far[:, 0] <= self.guard_ahead_m], white_far[white_far[:, 0] <= self.guard_ahead_m],
             self._clear_ahead(road), yellow_far, white_far, np.array(pairs, float).reshape(-1, 3),
         )
 
@@ -404,9 +418,8 @@ class HorizonFinder:
     width in the picture: width = k * (row - horizon).
     """
 
-    MAX_SHIFT = 15.0   # rows; a bigger change is a mistake and is not used
-
-    def __init__(self, detector: LaneDetector) -> None:
+    def __init__(self, detector: LaneDetector, max_shift: float = LaneConfig.horizon_max_shift) -> None:
+        self.max_shift = max_shift   # rows; a bigger change is a mistake and is not used
         self.k, self.normal = detector.lane_width_k, detector.lane_width_y0
         self.values: deque = deque(maxlen=30)
 
@@ -415,7 +428,7 @@ class HorizonFinder:
         if len(pairs) < 6:
             return None
         rows = pairs[:, 0] - (pairs[:, 2] - pairs[:, 1]) / self.k
-        if np.ptp(rows) > 5.0 or abs(np.median(rows) - self.normal) > self.MAX_SHIFT:
+        if np.ptp(rows) > 5.0 or abs(np.median(rows) - self.normal) > self.max_shift:
             return None
         self.values.append(float(np.median(rows)))
         if len(self.values) < 10 or np.ptp(self.values) > 3.0:
@@ -453,10 +466,8 @@ class LineMemory:
     spot the camera can see right now is always taken from the camera instead.
     """
 
-    MAX_AGE_S = 3.0
-    MAX_TRAVEL_M = 0.60
-
-    def __init__(self) -> None:
+    def __init__(self, config: LaneConfig = LaneConfig()) -> None:
+        self.max_age_s, self.max_travel_m = config.line_memory_s, config.line_memory_m
         self.clear()
 
     def clear(self) -> None:
@@ -476,8 +487,8 @@ class LineMemory:
             else:
                 self.travelled += step
         self.pose = pose
-        kept = self.points[(now - self.points[:, 2] <= self.MAX_AGE_S)
-                           & (self.travelled - self.points[:, 3] <= self.MAX_TRAVEL_M)]
+        kept = self.points[(now - self.points[:, 2] <= self.max_age_s)
+                           & (self.travelled - self.points[:, 3] <= self.max_travel_m)]
         local = to_local(kept[:, :2], pose)
         hidden = (local[:, 0] > GUARD_BEHIND_M) & ~in_picture(local)
         kept, local = kept[hidden], local[hidden]
@@ -532,16 +543,16 @@ def in_picture(points: np.ndarray) -> np.ndarray:
     return (ahead > 0.13) & (np.abs(points[:, 1]) < half_width)
 
 
-def line_push(points: np.ndarray, side: float, margin: float) -> float:
+def line_push(points: np.ndarray, side: float, margin: float, ahead_m: float = GUARD_AHEAD_M) -> float:
     """How strongly to steer away from one line, 0..1. side is +1 for the left line, -1 for the right.
 
     Full strength when the line is under the wheel path, less when it is still far ahead."""
-    near = points[(points[:, 0] >= GUARD_BEHIND_M) & (points[:, 0] <= GUARD_AHEAD_M)]
+    near = points[(points[:, 0] >= GUARD_BEHIND_M) & (points[:, 0] <= ahead_m)]
     if len(near) < 2:
         return 0.0
     clearance = side * near[:, 1] - WHEEL_HALF_M
     push = np.clip((margin - clearance) / (margin + WHEEL_HALF_M), 0.0, 1.0)
-    push *= 1.0 - 0.5 * np.clip(near[:, 0] / GUARD_AHEAD_M, 0.0, 1.0)
+    push *= 1.0 - 0.5 * np.clip(near[:, 0] / ahead_m, 0.0, 1.0)
     return float(np.sort(push)[-2])  # second largest, so that one noisy point cannot steer
 
 
@@ -564,14 +575,15 @@ def line_crossed(yellow: np.ndarray, white: np.ndarray) -> bool:
     return bool(wrong(yellow, 1.0) or wrong(white, -1.0))
 
 
-def bend_speed(clear_m: float, limit_m: float, bend_linear: float, max_linear: float) -> float:
+def bend_speed(clear_m: float, limit_m: float, bend_linear: float, max_linear: float,
+               near_m: float = LaneConfig.bend_near_m) -> float:
     """Speed for the bend ahead. The outer line crosses our way closer in a sharper bend:
     about 0.55 m for the 36 cm zigzag arcs, and it is out of sight on a straight."""
-    share = (clear_m - 0.55) / max(0.05, 0.85 * limit_m - 0.55)
+    share = (clear_m - near_m) / max(0.05, 0.85 * limit_m - near_m)
     return float(max_linear - (max_linear - min(bend_linear, max_linear)) * (1.0 - clamp(share, 0.0, 1.0)))
 
 
-def ease_speed(target: float, current: float, dt: float, gain_per_s: float = 0.20) -> float:
+def ease_speed(target: float, current: float, dt: float, gain_per_s: float = LaneConfig.speed_up_per_s) -> float:
     """Slow down at once, speed up gradually: one frame looking past a bend must not cause a dash."""
     return min(target, current + gain_per_s * dt)
 
@@ -601,11 +613,8 @@ class OffLaneCheck:
 class LaneTracker:
     """Smooth the lane centre, learn the lane width, and refuse a lane that jumps sideways."""
 
-    JUMP_PX = 155.0
-    STOP_AFTER_S = 0.5    # nothing but jumped lanes for this long: stop
-    ACCEPT_AFTER_S = 1.5  # the new lane stayed in one place this long: believe it after all
-
-    def __init__(self) -> None:
+    def __init__(self, config: LaneConfig = LaneConfig()) -> None:
+        self.config = config
         self.center_x: float | None = None
         self.valid_mono: float | None = None  # last accepted lane
         self.seen_mono: float | None = None   # last lane of any kind
@@ -626,7 +635,7 @@ class LaneTracker:
         return self.jump_mono is not None
 
     def must_stop(self, now: float) -> bool:
-        return self.jump_mono is not None and now - self.jump_mono >= self.STOP_AFTER_S
+        return self.jump_mono is not None and now - self.jump_mono >= self.config.false_lane_stop_s
 
     def update(self, det: LaneDetection, now: float, detector: LaneDetector, image_w: int = 640) -> LaneDetection:
         self._learn_width(det, now, detector)
@@ -651,7 +660,7 @@ class LaneTracker:
         """A lane cannot jump sideways between two frames. Two visible lines prove the new place."""
         no_history = self.center_x is None or self.seen_mono is None or now - self.seen_mono > 0.5
         self.seen_mono = now
-        if no_history or det.both_edges_rows >= 2 or abs(det.center_x - self.center_x) <= self.JUMP_PX:
+        if no_history or det.both_edges_rows >= 2 or abs(det.center_x - self.center_x) <= self.config.false_lane_jump_px:
             self.jump_mono = None
             return False
         if self.jump_mono is None:
@@ -660,7 +669,7 @@ class LaneTracker:
         elif abs(det.center_x - self.jump_x) > 60.0:
             self.steady_mono = now  # the picture still changes: start counting again
             self.jump_x = det.center_x
-        if now - self.steady_mono >= self.ACCEPT_AFTER_S:
+        if now - self.steady_mono >= self.config.false_lane_accept_s:
             self.jump_mono = None
             return False
         return True
@@ -782,6 +791,7 @@ def main(args=None) -> None:
     from cv_bridge import CvBridge, CvBridgeError
     from geometry_msgs.msg import TwistStamped
     from nav_msgs.msg import Odometry
+    from rcl_interfaces.msg import ParameterDescriptor
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, LaserScan
@@ -791,42 +801,46 @@ def main(args=None) -> None:
     class LaneFollowerNode(Node):
         def __init__(self) -> None:
             super().__init__('lane_follower')
-            self.cmd_frame_id = str(self.declare_parameter('cmd_frame_id', 'base_link').value)
-            self.max_linear = float(self.declare_parameter('max_linear', 0.26).value)
+
+            # The values come from config/settings.yaml. Those here are used only without that file.
+            def setting(name, default):
+                # Without dynamic typing ROS refuses to start for a 2 where the default is 2.0.
+                value = self.declare_parameter(name, default, ParameterDescriptor(dynamic_typing=True)).value
+                return type(default)(value)
+
+            def config(kind):
+                return kind(**{name: setting(name, default) for name, default in vars(kind()).items()})
+
+            self.cmd_frame_id = setting('cmd_frame_id', 'base_link')
+            self.max_linear = setting('max_linear', 0.26)
             # max_linear is for straights, bend_linear for the tightest bends.
-            self.bend_linear = float(self.declare_parameter('bend_linear', 0.20).value)
+            self.bend_linear = setting('bend_linear', 0.20)
             # The guard steers away when a line is closer to the wheels than this. While going
             # round a block the lane centre does not matter, so the robot may come nearer.
-            self.guard_margin_m = float(self.declare_parameter('guard_margin_m', 0.05).value)
-            self.guard_margin_avoid_m = float(self.declare_parameter('guard_margin_avoid_m', 0.015).value)
+            self.guard_margin_m = setting('guard_margin_m', 0.05)
+            self.guard_margin_avoid_m = setting('guard_margin_avoid_m', 0.015)
             # Off by default: a false alarm would end an attempt, a touched line costs one point.
-            self.stop_off_lane = bool(self.declare_parameter('stop_off_lane', False).value)
-            self.min_linear = float(self.declare_parameter('min_linear', 0.04).value)
-            self.max_angular = float(self.declare_parameter('max_angular', 0.85).value)
-            self.slow_factor = float(self.declare_parameter('slow_factor', 1.85).value)
-            self.max_sensor_age_s = float(self.declare_parameter('max_sensor_age_s', 1.5).value)
-            self.lane_lost_timeout_s = float(self.declare_parameter('lane_lost_timeout_s', 1.0).value)
-            self.avoid_obstacles = bool(self.declare_parameter('avoid_obstacles', True).value)
-            self.avoid_speed_cap = float(self.declare_parameter('avoid_speed_cap', 0.15).value)
-            self.stop_dist_m = float(self.declare_parameter('stop_dist_m', 0.20).value)
-            self.stop_half_width_m = float(self.declare_parameter('stop_half_width_m', 0.115).value)
-            self.enable_brake_stop = bool(self.declare_parameter('enable_brake_stop', True).value)
-            self.brake_delay_s = float(self.declare_parameter('brake_delay_s', 0.35).value)
-            self.brake_hold_s = float(self.declare_parameter('brake_hold_s', 1.5).value)
-            self.brake_yellow_frac = float(self.declare_parameter('brake_yellow_frac', 0.20).value)
-            self.brake_confirm_frames = int(self.declare_parameter('brake_confirm_frames', 3).value)
-            checkpoints = self.declare_parameter('checkpoints', False).value
+            self.stop_off_lane = setting('stop_off_lane', False)
+            self.min_linear = setting('min_linear', 0.04)
+            self.max_angular = setting('max_angular', 0.85)
+            self.slow_factor = setting('slow_factor', 1.85)
+            self.max_sensor_age_s = setting('max_sensor_age_s', 1.5)
+            self.lane_lost_timeout_s = setting('lane_lost_timeout_s', 1.0)
+            self.avoid_obstacles = setting('avoid_obstacles', True)
+            self.avoid_speed_cap = setting('avoid_speed_cap', 0.15)
+            self.stop_dist_m = setting('stop_dist_m', 0.20)
+            self.stop_half_width_m = setting('stop_half_width_m', 0.115)
+            self.enable_brake_stop = setting('enable_brake_stop', True)
+            self.brake_delay_s = setting('brake_delay_s', 0.35)
+            self.brake_hold_s = setting('brake_hold_s', 1.5)
+            self.brake_yellow_frac = setting('brake_yellow_frac', 0.20)
+            self.brake_confirm_frames = setting('brake_confirm_frames', 3)
+            checkpoints = setting('checkpoints', False)
             self.course = None
             if checkpoints:
                 self.enable_brake_stop = True
-                self.course = CheckpointCourse(CheckpointConfig(**{
-                    name: self.declare_parameter(name, value).value
-                    for name, value in vars(CheckpointConfig()).items()
-                }), wait_for_green=bool(self.declare_parameter('wait_for_green', True).value))
-                self.light_config = LightConfig(**{
-                    name: self.declare_parameter(name, value).value
-                    for name, value in vars(LightConfig()).items()
-                })
+                self.course = CheckpointCourse(config(CheckpointConfig), wait_for_green=setting('wait_for_green', True))
+                self.light_config = config(LightConfig)
             self.light = LightDetection()
             self.sensors_ok = False
             self.control_ok = False
@@ -838,15 +852,13 @@ def main(args=None) -> None:
             self.blue_fraction = 0.0
             self.gate_scan_usable = False
 
-            defaults = vars(LaneDetector())
-            self.detector = LaneDetector(**{
-                name: self.declare_parameter(name, value).value
-                for name, value in defaults.items()
-            })
+            self.detector = config(LaneDetector)
+            self.lane_config = config(LaneConfig)
+            self.block_config = config(BlockConfig)
             self.pid = PidController(
-                kp=float(self.declare_parameter('kp', 1.40).value),
-                ki=float(self.declare_parameter('ki', 0.0).value),
-                kd=float(self.declare_parameter('kd', 0.18).value),
+                kp=setting('kp', 1.40),
+                ki=setting('ki', 0.0),
+                kd=setting('kd', 0.18),
                 limit=self.max_angular,
             )
 
@@ -856,9 +868,9 @@ def main(args=None) -> None:
             self.cam_mono: float | None = None
             self.last_valid_mono: float | None = None
             self.last_ctrl_mono: float | None = None
-            self.scanner = RoadScanner(self.detector)
-            self.horizon = HorizonFinder(self.detector)
-            self.pilot = BlockPilot(self.avoid_speed_cap, self.max_angular)
+            self.scanner = RoadScanner(self.detector, guard_ahead_m=self.lane_config.guard_ahead_m)
+            self.horizon = HorizonFinder(self.detector, self.lane_config.horizon_max_shift)
+            self.pilot = BlockPilot(self.avoid_speed_cap, self.max_angular, self.block_config)
             self.pilot_scan_mono = None
             self.reset_lane()
             self.last_det = LaneDetection(False, 0.0, None, 0, 0, [])
@@ -885,8 +897,8 @@ def main(args=None) -> None:
 
         def reset_lane(self) -> None:
             """Forget the old lane, for example when the robot was carried to a new place."""
-            self.tracker = LaneTracker()
-            self.yellow_memory, self.white_memory = LineMemory(), LineMemory()
+            self.tracker = LaneTracker(self.lane_config)
+            self.yellow_memory, self.white_memory = LineMemory(self.lane_config), LineMemory(self.lane_config)
             self.yellow_points = self.white_points = np.empty((0, 2))
             self.off_lane = OffLaneCheck()
             self.clear_m = 0.0
@@ -915,15 +927,16 @@ def main(args=None) -> None:
             horizon = self.horizon.add(pairs)
             if horizon is not None and abs(horizon - self.detector.lane_width_y0) > 0.5:
                 self.detector.lane_width_y0 = horizon
-                self.scanner = RoadScanner(self.detector)
+                self.scanner = RoadScanner(self.detector, guard_ahead_m=self.lane_config.guard_ahead_m)
                 self.get_logger().info(f'Camera horizon measured at row {horizon:.1f}')
 
         def steer_off_lines(self, w: float, avoiding: bool) -> float:
             """The line guard has the last word on steering, also while going round a block:
             touching a line is a sure loss, and a block still ahead stops the robot anyway."""
             margin = self.guard_margin_avoid_m if avoiding else self.guard_margin_m
-            self.guard_push = (line_push(self.white_points, -1.0, margin)
-                               - line_push(self.yellow_points, 1.0, margin))
+            ahead = self.lane_config.guard_ahead_m
+            self.guard_push = (line_push(self.white_points, -1.0, margin, ahead)
+                               - line_push(self.yellow_points, 1.0, margin, ahead))
             return guard_steering(w, self.guard_push, self.max_angular)
 
         def reset_brake(self) -> None:
@@ -1172,10 +1185,11 @@ def main(args=None) -> None:
                 eff_error = self.last_det.error
                 w = self.pid.step(eff_error, dt)
                 v = target_linear_speed(eff_error, self.min_linear, self.max_linear, self.slow_factor)
-                target = bend_speed(self.clear_m, self.scanner.limit_m, self.bend_linear, self.max_linear)
-                self.bend_v = ease_speed(target, self.bend_v, dt)
+                target = bend_speed(self.clear_m, self.scanner.limit_m, self.bend_linear, self.max_linear,
+                                    self.lane_config.bend_near_m)
+                self.bend_v = ease_speed(target, self.bend_v, dt, self.lane_config.speed_up_per_s)
                 v = min(v, self.bend_v)
-                if avoidance and something_ahead(self.scan):
+                if avoidance and something_ahead(self.scan, self.block_config.block_see_m):
                     v = min(v, self.avoid_speed_cap)
                 w = self.steer_off_lines(w, avoiding=False)
                 guard_works = abs(self.guard_push) > 0.10  # less than that is normal lane keeping

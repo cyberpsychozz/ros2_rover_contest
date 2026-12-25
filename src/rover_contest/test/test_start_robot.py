@@ -29,6 +29,7 @@ def robot(tmp_path):
     (repo / 'tools/robot-env.bash').write_text('')
     package = repo / 'src/rover_contest'
     shutil.copytree(REPO / 'src/rover_contest/launch', package / 'launch')
+    shutil.copytree(REPO / 'src/rover_contest/config', package / 'config')
     (package / 'rover_contest').mkdir()
     bridge = package / 'rover_contest/mavlink_bridge.py'
     bridge.write_text('v1\n')
@@ -50,7 +51,7 @@ def robot(tmp_path):
         result.steps = log.read_text()
         return result
 
-    run.bridge, run.procs = bridge, procs
+    run.bridge, run.procs, run.settings = bridge, procs, package / 'config/settings.yaml'
     return run
 
 
@@ -72,6 +73,23 @@ def test_base_stays_up_until_its_code_or_arguments_change(robot):
     assert 'RESTARTING BASE' in robot('--race').out
     changed = robot('--practice', 'max_linear:=0.15')
     assert 'RESTARTING BASE' in changed.out and changed.steps.count('max_linear:=0.15') >= 2
+
+
+def test_only_bridge_settings_restart_the_base(robot):
+    robot('--practice')
+    text = robot.settings.read_text()
+    robot.settings.write_text(text.replace('kp: 1.40', 'kp: 1.10   # calmer'))
+    assert 'Base keeps running' in robot('--practice').out
+    robot.settings.write_text(text.replace('brake_thrust: 0.30', 'brake_thrust: 0.20'))
+    assert 'RESTARTING BASE' in robot('--practice').out
+
+
+def test_another_settings_file(robot, tmp_path):
+    variant = tmp_path / 'fast.yaml'
+    variant.write_text(robot.settings.read_text())
+    result = robot('--practice', f'settings:={variant}')
+    assert result.returncode == 0 and result.steps.count(f'settings:={variant}') >= 2
+    assert robot('--practice', 'settings:=/no/such/file.yaml').returncode != 0
 
 
 def test_touches_nothing_while_control_is_on(robot):
