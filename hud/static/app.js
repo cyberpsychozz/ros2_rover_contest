@@ -202,8 +202,9 @@ function drawText(stateAge, realAge) {
     ['Stage', 'lane', text(lane.checkpoint)],
     ['Fault', 'lane', lane.checkpoint_fault === '' ? 'none' : text(lane.checkpoint_fault)],
     ['Blocks counted', 'lane', text(lane.blocks_passed)], ['Traffic light', 'lane', text(lane.light)],
-    ['Green frames', 'lane', text(lane.green_frames)], ['Blue share (parking)', 'lane', num(lane.parking_blue_fraction, 3)],
+    ['Green frames', 'lane', text(lane.green_frames)], ['Bays found', 'lane', text(lane.bays_found)],
     ['Parking bay', 'lane', lane.parking_bay === null ? 'none yet' : text(lane.parking_bay)],
+    ['Lidar points in the bays', 'lane', text(lane.bay_points)], ['Gate', 'lane', text(lane.gate)],
   ], stateAge);
   rows('driving', [
     ['Speed: commanded', 'cmd', num(cmd.v, 3, ' m/s')], ['Speed: measured', 'odom', num(odom.v, 3, ' m/s')],

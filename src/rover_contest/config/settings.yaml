@@ -170,12 +170,24 @@ lane_follower:
     finish_search_start_m: 1.5    # from the gate: do not look for the finish before; it is at 2.8
     finish_distance_m: 3.6        # from the gate: squares not seen, stop here
     finish_limit_m: 10.8          # from the last block, if the gate was missed too; the finish is at 9.9
-    parking_search_start_m: 2.0
-    parking_search_limit_m: 3.0
-    parking_blue_fraction: 0.45
-    parking_first_bay_m: 0.83
-    parking_bay_spacing_m: 0.54
-    parking_occupied_lateral_m: 0.83
-    parking_depth_m: 0.67
-    parking_speed: 0.07
-    parking_timeout_s: 60.0
+    parking_start_m: 1.7          # from the last block: do not look for the bays before; they begin at 2.4
+    parking_limit_m: 4.2          # from the last block: the bays were missed; they end at 3.6
+
+    # --- Parking (bays.py, parking.py) ----------------------------------------------------------------
+    bay_hue_min: 96               # blue of the bays (OpenCV HSV); on real pictures 102-112
+    bay_hue_max: 116
+    bay_s_min: 90                 # colour strength; the bays gave 75-165 on real pictures. Colour alone is not
+                                  # enough: road that reflects the blue wall reaches 90-180 too. So the place
+                                  # left of the lane, the distance window and park_pictures must fit as well
+    bay_v_min: 80
+    park_pictures: 3              # pictures that must agree on the place of the bays
+    park_scans: 4                 # lidar scans in a row that must agree on which bay is free
+    park_marker_points: 5         # lidar points in a bay that make it occupied; the marker gives 9-17
+    park_unclear_s: 4.0           # still unclear: stand this long, then try the near bay
+    park_speed: 0.15
+    park_radius_m: 0.20           # quarter circle into the bay; 0.15 m/s / 0.20 m = 0.75 rad/s. SIM
+    park_lookahead_m: 0.14        # follow the way by aiming this far ahead; shorter = sharper. SIM
+    park_correct_m: 0.12          # looking into the bay, the camera may move the way sideways by this much
+    park_gap_m: 0.06              # stop this far before something in the bay. SIM
+    park_hold_s: 2.5              # stand in the bay for this long; the rules ask for 2.0
+    park_timeout_s: 50.0          # after this long: back to the lane and on to the gate

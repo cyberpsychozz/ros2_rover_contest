@@ -288,7 +288,7 @@ def test_node_stops_after_crossing_a_line_only_if_asked_to(drive, stop_off_lane)
     drive(scenario, stop_off_lane=stop_off_lane, **NO_COURSE)
 
 
-def test_lines_crossed_while_parking_do_not_stop_the_robot_later(drive):  # noqa: F811
+def test_lines_crossed_by_a_manoeuvre_do_not_stop_the_robot_later(drive):  # noqa: F811
     def scenario(robot):
         run_frames(robot, draw_road())
         robot.node.off_lane.off_lane = True              # the yellow line was crossed on the way in

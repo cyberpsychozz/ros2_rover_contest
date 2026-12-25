@@ -12,7 +12,8 @@ from time import monotonic
 import cv2 as cv
 import numpy as np
 
-from .block_gap import BlockConfig, BlockPilot, free_way, something_ahead
+from .bays import BayConfig, find_bay_centre, find_bay_marks
+from .block_gap import BlockConfig, BlockPilot, fit_lane, free_way, something_ahead
 from .brake_zone import BrakeConfig, BrakeStop, last_bar
 from .checkpoint_course import CheckpointConfig, CheckpointCourse
 from .geometry import CAMERA_DEPTH_K, CAMERA_X_M, LANE_WIDTH_M, WHEEL_HALF_M
@@ -20,8 +21,9 @@ from .gate import FinishConfig, FinishLine, GateConfig, GateStop
 from .line_guard import GuardConfig, safe_turn
 from .marks import MarkConfig, find_finish, find_flag, find_stop_line, px_per_m, view_from_above
 from .perception import blocked, scan_points
+from .parking import ParkConfig, Parking
 from .stopping import StopConfig, speed_to_stop
-from .track import clamp
+from .track import clamp, local_points, world_points
 from .traffic_light import LightConfig, LightDetection, find_green_light
 
 
@@ -518,13 +520,13 @@ class LineMemory:
         self.pose = pose
         kept = self.points[(now - self.points[:, 2] <= self.max_age_s)
                            & (self.travelled - self.points[:, 3] <= self.max_travel_m)]
-        local = to_local(kept[:, :2], pose)
+        local = local_points(kept[:, :2], pose)
         # A spot in the picture is taken from the camera, but one bad frame must not erase the line.
         fresh = now - kept[:, 2] <= self.flicker_s
         hidden = (local[:, 0] > GUARD_BEHIND_M) & (fresh | ~in_picture(local))
         kept, local = kept[hidden], local[hidden]
         stamps = np.tile([now, self.travelled], (len(seen), 1))
-        self.points = np.vstack((kept, np.hstack((to_world(seen, pose), stamps))))
+        self.points = np.vstack((kept, np.hstack((world_points(seen, pose), stamps))))
         return np.vstack((local, seen))
 
 
@@ -552,16 +554,6 @@ class ShortRangePose:
         x, y, yaw = self.pose
         middle = yaw + 0.5 * w * dt
         self.pose = (x + v * dt * float(np.cos(middle)), y + v * dt * float(np.sin(middle)), yaw + w * dt)
-
-
-def to_local(points: np.ndarray, pose) -> np.ndarray:
-    c, s = np.cos(pose[2]), np.sin(pose[2])
-    return (points - np.asarray(pose[:2])) @ np.array([[c, -s], [s, c]])
-
-
-def to_world(points: np.ndarray, pose) -> np.ndarray:
-    c, s = np.cos(pose[2]), np.sin(pose[2])
-    return points @ np.array([[c, s], [-s, c]]) + np.asarray(pose[:2])
 
 
 def in_picture(points: np.ndarray) -> np.ndarray:
@@ -852,6 +844,8 @@ def main(args=None) -> None:
                 self.mark_config = config(MarkConfig)
                 self.gate = GateStop(config(GateConfig), self.stop_config, self.min_linear, self.max_linear)
                 self.finish = FinishLine(config(FinishConfig))
+                self.bay_config = config(BayConfig)
+                self.parking = Parking(config(ParkConfig), self.stop_config, self.min_linear, self.max_angular)
             self.light = LightDetection()
             self.sensors_ok = False
             self.control_ok = False
@@ -860,7 +854,6 @@ def main(args=None) -> None:
             self.odom_mono = None
             self.short_pose = ShortRangePose()
             self.mavlink_mono = None
-            self.blue_fraction = 0.0
 
             self.detector = config(LaneDetector)
             self.lane_config = config(LaneConfig)
@@ -881,7 +874,7 @@ def main(args=None) -> None:
             self.scanner = RoadScanner(self.detector, guard_ahead_m=self.lane_config.guard_ahead_m)
             self.horizon = HorizonFinder(self.detector, self.lane_config.horizon_max_shift)
             self.pilot = BlockPilot(self.avoid_speed_cap, self.max_angular, self.block_config)
-            self.pilot_scan_mono = None
+            self.pilot_scan_mono = self.park_scan_mono = None
             self.reset_lane()
             self.last_det = LaneDetection(False, 0.0, None, 0, 0, [])
             self.reset_brake()
@@ -934,7 +927,16 @@ def main(args=None) -> None:
                 self.pilot.see_lines(hide_blocks(view.yellow_far, scan), hide_blocks(view.white_far, scan), now)
 
         def watch_marks(self, bgr: np.ndarray, now: float) -> None:
-            """Look for the gate and the finish, but only on the part of the lap where they can be."""
+            """Look for the bays, the gate and the finish, but only on the part of the lap where they can be."""
+            if self.course.watch_bays:
+                view = self.scanner.scan(bgr)
+                lane = fit_lane(view.yellow_far, view.white_far)
+                end, divider = find_bay_marks(
+                    bgr, lane, self.detector.lane_width_y0, px_per_m(self.detector), self.bay_config)
+                self.parking.see(lane, end, divider, self.short_pose.pose)
+            elif self.parking.state == 'enter':
+                self.parking.see_bay(find_bay_centre(
+                    bgr, self.detector.lane_width_y0, px_per_m(self.detector), self.bay_config), self.short_pose.pose)
             watch_gate, watch_finish = self.course.watch_gate, self.course.watch_finish
             if not (watch_gate or watch_finish):
                 return
@@ -1001,7 +1003,7 @@ def main(args=None) -> None:
                     self.course.reset()
                     self.gate.reset()
                     self.finish.reset()
-                    self.blue_fraction = 0.0
+                    self.parking.reset()
                 self.reset_brake()
                 self.get_logger().info(f'Control enabled: braking-zone stop {self.brake.state}')
             elif not enabled and self.control_enabled and self.enable_brake_stop:
@@ -1039,14 +1041,6 @@ def main(args=None) -> None:
             if self.course is not None:
                 watching = self.course.state == 'wait_green'
                 self.light = find_green_light(bgr, self.light_config) if watching else LightDetection()
-            if self.course is not None and self.course.state == 'seek_parking':
-                h, w = bgr.shape[:2]
-                band = bgr[h * 2 // 3:h * 7 // 8, w // 4:w * 3 // 4]
-                if band.size:
-                    road_mask, _, _ = self.detector.masks(band)
-                    self.blue_fraction = float(np.count_nonzero(road_mask)) / road_mask.size
-                else:
-                    self.blue_fraction = 0.0
             if self.control_enabled and self.brake.state in ('armed', 'approach'):
                 _, self.last_brake_frac = detect_brake_zone(self.detector, bgr)
                 bar = None
@@ -1109,7 +1103,7 @@ def main(args=None) -> None:
                 if was_holding and self.brake.state == 'done':
                     self.get_logger().info('Braking hold complete; resuming lane keeping')
 
-            station_cmd = None
+            station_cmd = park_cmd = None
             avoidance = self.avoid_obstacles
             checkpoint_wait = ''
             if self.course is not None:
@@ -1127,12 +1121,15 @@ def main(args=None) -> None:
                     stage, missed = self.course.state, len(self.course.missed)
                     if self.course.watch_gate:
                         gate_limit = self.gate.step(now, self.course_velocity[0])
+                    if self.course.watch_bays or self.parking.busy:
+                        park_cmd = self.parking.step(now, self.short_pose.pose, self.course_velocity[0],
+                                                     self.scan, self.scan_mono != self.park_scan_mono)
+                        self.park_scan_mono = self.scan_mono
                     finished = self.course.watch_finish and self.finish.step(now, self.course_velocity[0])
                     station_cmd = self.course.step(
-                        now, self.course_pose, *self.course_velocity, self.scan,
-                        self.scan_mono, self.cam_mono, self.blue_fraction, self.brake.state == 'done',
+                        now, self.course_pose, self.cam_mono, self.brake.state == 'done',
                         light_green=self.light.green, blocks_passed=self.pilot.passed,
-                        gate=self.gate.state, finished=finished,
+                        parking=self.parking.state, gate=self.gate.state, finished=finished,
                     )
                     if self.course.state != stage:
                         change = f'Checkpoint: {stage} -> {self.course.state}'
@@ -1160,24 +1157,18 @@ def main(args=None) -> None:
             elif not sensors_ok:
                 reason = 'waiting_for_fresh_sensors'
                 self.pid.reset()
-            elif brake_limit == 0.0 or gate_limit == 0.0:
-                reason = 'brake_hold' if brake_limit == 0.0 else 'gate_wait'
+            elif brake_limit == 0.0 or gate_limit == 0.0 or park_cmd == (0.0, None):
+                reason = 'brake_hold' if brake_limit == 0.0 else 'gate_wait' if gate_limit == 0.0 else 'bay_unclear'
                 self.pid.reset()
             elif checkpoint_wait:
                 reason = checkpoint_wait
                 self.pid.reset()
-            elif station_cmd is not None:
-                v, w = station_cmd
+            elif station_cmd is not None or self.course is not None and self.parking.busy and park_cmd is not None:
+                v, w = station_cmd or park_cmd
                 self.pid.reset()
                 self.reset_lane()  # parking crosses lines on purpose: do not count it as leaving the lane
-                reason = self.course.state
-                if blocked(self.scan, v) or (
-                    v > 0 and is_stop_blocked(self.scan, self.stop_dist_m, half_width=self.stop_half_width_m)
-                ) or (
-                    v < 0 and is_stop_blocked(-self.scan, self.stop_dist_m, half_width=self.stop_half_width_m)
-                ):
-                    v, w = 0.0, 0.0
-                    reason = 'parking_path_blocked'
+                self.last_valid_mono = now   # give lane keeping a moment to find the lines afterwards
+                reason = f'parking_{self.parking.state}' if self.course.state == 'parking' else self.course.state
             elif self.stop_off_lane and self.off_lane.off_lane:
                 reason = 'line_crossed'
                 self.pid.reset()
@@ -1204,7 +1195,7 @@ def main(args=None) -> None:
                                     self.lane_config.bend_near_m)
                 self.bend_v = ease_speed(target, self.bend_v, dt, self.lane_config.speed_up_per_s)
                 v = min(v, self.bend_v)
-                for limit in (brake_limit, gate_limit):
+                for limit in (brake_limit, gate_limit, park_cmd and park_cmd[0]):
                     if limit is not None:
                         v = min(v, limit)
                 if avoidance and something_ahead(self.scan, self.block_config.block_see_m):
@@ -1276,8 +1267,10 @@ def main(args=None) -> None:
                         green_frames=self.course.green_frames,
                         blocks_passed=self.course.blocks_passed,
                         odom_distance_m=round(self.course.distance_m, 2),
-                        parking_blue_fraction=round(self.blue_fraction, 3),
-                        parking_bay=self.course.bay,
+                        parking=self.parking.state,
+                        bays_found=self.parking.found,
+                        bay_points=self.parking.points,   # lidar points in the near and the far bay
+                        parking_bay=self.parking.bay,
                     )
                     report['ages_s']['odom'] = None if odom_age is None else round(odom_age, 3)
                 self.status_pub.publish(String(data=json.dumps(report)))

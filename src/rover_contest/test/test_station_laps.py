@@ -5,7 +5,7 @@ import pytest
 from rover_contest import lane_follower
 from rover_contest.lane_follower import LaneDetector, RoadScanner
 
-from track_sim import YELLOW, World, drive_lap, motors, picture, place
+from track_sim import YELLOW, World, drive_lap, motors, picture, place, points
 
 
 @pytest.mark.parametrize('rover', ['as measured', 'weak battery', 'slow reports'])
@@ -52,8 +52,23 @@ def test_gate_and_finish(monkeypatch, blind, world):
         assert 0.05 < notes['gate_stop_m'] <= 0.40
 
 
+@pytest.mark.parametrize('occupied, rover', [('left', 'as measured'), ('right', 'as measured'), ('right', 'slow reports')])
+def test_parking_in_both_bays(occupied, rover):
+    notes, lap = drive_lap(World(occupied=occupied), {'checkpoints': True, 'start_stage': 'seek_parking'}, seconds=60,
+                           start=(-2.05, 0.45, -1.15), rover=motors.ROVERS[rover],
+                           until=lambda lap: lap.pose[0] > 0.3 and lap.pose[1] < 0.4)
+    assert notes['bay'] == ('right' if occupied == 'left' else 'left') and notes['park_s'] >= 2.0
+    assert notes['hit'] == [] and notes['line'] == []
+    assert lap.pose[0] > 0.3 and notes['stages'][-1][1] == 'gate_approach'
+
+
+def test_whole_lap_collects_every_point():
+    notes, _ = drive_lap(World('right', 'left'), seconds=200)
+    assert points(notes, 'left') == 41 and notes['line'] == [] and notes['hit'] == []
+
+
 def test_lap_goes_on_after_a_missed_parking():
-    notes, _ = drive_lap(World(), {'parking_search_limit_m': 2.01}, seconds=120)
+    notes, _ = drive_lap(World(), {'parking_limit_m': 1.71}, seconds=120)
     assert notes['line'] == [] and notes['hit'] == [] and notes['blocks'] == 3
     assert [stage for _, stage in notes['stages']] == [
         'start_and_brake', 'blocks', 'seek_parking', 'gate_approach', 'gate_wait', 'finish', 'done']

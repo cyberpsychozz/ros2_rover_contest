@@ -4,8 +4,6 @@ import pytest
 from rover_contest.checkpoint_course import PRACTICE_STAGES, CheckpointConfig, CheckpointCourse
 
 
-EMPTY = np.empty((0, 2))
-
 
 class Lap:
     """Feeds a course with one step every 0.1 s."""
@@ -19,8 +17,7 @@ class Lap:
         for _ in range(steps):
             self.time += 0.1
             self.x += metres / steps
-            command = self.course.step(self.time, (self.x, 0.0, 0.0), 0.0, 0.0, EMPTY, self.time, self.time, 0.0,
-                                       **{'brake_done': True, **seen})
+            command = self.course.step(self.time, (self.x, 0.0, 0.0), self.time, **{'brake_done': True, **seen})
         return command
 
     @property
@@ -69,7 +66,7 @@ def test_nothing_seen_at_all_still_reaches_the_end():
 
 
 def test_gate_is_handled_although_the_parking_failed():
-    lap = Lap(parking_search_limit_m=8.0)              # the bays were never recognised
+    lap = Lap(parking_limit_m=8.0)              # the bays were never recognised
     lap.drive(blocks_passed=3)
     lap.drive(0.1, blocks_passed=3)
     assert lap.state == 'seek_parking' and not lap.course.watch_gate
@@ -82,15 +79,26 @@ def test_gate_is_handled_although_the_parking_failed():
     assert lap.state == 'finish'
 
 
-def test_parking_that_takes_too_long_is_given_up():
-    lap = Lap(parking_timeout_s=5.0)
-    lap.drive()
-    lap.course.parking_pose, lap.course.parking_since = np.zeros(3), lap.time
-    lap.course.change('parking_inspect', lap.time)
-    lap.drive(seconds=4.0)
-    assert lap.state == 'parking_inspect'
-    assert lap.drive(seconds=2.0) is None              # drive on along the lane
-    assert lap.state == 'gate_approach' and lap.course.missed == ['parking']
+def test_bays_are_looked_for_in_their_window_only():
+    lap = Lap()
+    lap.drive(blocks_passed=3)
+    lap.drive(blocks_passed=3)
+    assert not lap.course.watch_bays
+    lap.drive(1.8)
+    assert lap.course.watch_bays
+    lap.drive(2.6)
+    assert lap.state == 'gate_approach' and lap.course.missed == ['parking'] and not lap.course.watch_bays
+
+
+@pytest.mark.parametrize('states, missed', [
+    (('enter', 'hold', 'exit', 'done'), []), (('enter', 'exit', 'search', 'enter', 'hold', 'exit', 'done'), []),
+    (('failed',), ['parking']), (('enter', 'exit', 'failed'), ['parking'])])
+def test_the_lap_goes_on_whatever_the_parking_did(states, missed):
+    lap = Lap(start_stage='seek_parking')
+    for state in states:
+        assert lap.drive(parking=state) is None
+        assert (lap.state == 'parking') == (state in ('enter', 'hold', 'exit'))
+    assert lap.state == 'gate_approach' and lap.course.missed == missed
 
 
 def test_gate_is_not_skipped_while_the_robot_is_stopping_there():
@@ -122,7 +130,7 @@ def test_practice_can_begin_at_any_station(stage):
     course = CheckpointCourse(CheckpointConfig(start_stage=stage))
     assert course.state == 'wait_green'
     course.go()
-    course.step(0.0, (0, 0, 0), 0, 0, EMPTY, 0, 0, 0, True)
+    course.step(0.0, (0, 0, 0), 0, True)
     assert course.state == stage
     assert course.watch_gate == (stage in ('seek_parking', 'gate_approach'))
     with pytest.raises(ValueError):
@@ -133,7 +141,7 @@ def test_distance_is_measured_from_start_not_boot():
     course = CheckpointCourse(CheckpointConfig(), wait_for_green=False)
 
     def tick(now, x, y=0.0):
-        course.step(now, (x, y, 0.0), 0.0, 0.0, EMPTY, now, now, 0.0, False)
+        course.step(now, (x, y, 0.0), now, False)
 
     # Odometry may read anything by the time the rover is placed on the line.
     tick(1.0, 5.0, -3.0)
@@ -160,8 +168,7 @@ class Waiting:
 
     def tick(self, green=False, x=0.0, y=0.0, yaw=0.0, brake=False):
         self.time += 0.05
-        return self.course.step(self.time, (x, y, yaw), 0.0, 0.0, EMPTY, self.time, self.frame,
-                                0.0, brake, green)
+        return self.course.step(self.time, (x, y, yaw), self.frame, brake, green)
 
     def look(self, green=False, **kwargs):
         self.frame += 1
@@ -252,7 +259,7 @@ def test_odometry_jump_does_not_count_as_distance():
     course = CheckpointCourse(CheckpointConfig(), wait_for_green=False)
 
     def tick(stamp, x):
-        return course.step(stamp * 0.1, (x, 0.0, 0.0), 0.0, 0.0, EMPTY, stamp, stamp, 0.0, True)
+        return course.step(stamp * 0.1, (x, 0.0, 0.0), stamp, True)
 
     tick(0, 0.0)
     assert tick(1, 2.0) is None
