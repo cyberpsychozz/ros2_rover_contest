@@ -67,12 +67,17 @@ class CheckpointCourse:
         self.state_since = None
         self.parking_since = None
         self.last_position = None
+        self.odom_offset = np.zeros(2)
         self.distance_m = 0.0
         self.stage_start_m = 0.0
 
     @property
     def allow_avoidance(self):
-        return self.state == 'blocks'
+        return self.state not in ('gate_approach', 'gate_wait')
+
+    @property
+    def requires_odom_to_drive(self):
+        return self.state not in ('start_and_brake', 'blocks')
 
     def change(self, state, now):
         self.state = state
@@ -192,9 +197,16 @@ class CheckpointCourse:
             return (0.0, 0.0)
         xy = np.asarray(pose[:2])
         if self.last_position is not None:
-            forward = (cos(pose[2]), sin(pose[2]))
-            self.distance_m += float(np.dot(xy - self.last_position, forward))
+            delta = xy - self.last_position
+            if np.linalg.norm(delta) > 0.18:
+                # Keep stored block and parking positions in the same local frame.
+                self.odom_offset += delta
+            else:
+                forward = (cos(pose[2]), sin(pose[2]))
+                self.distance_m += float(np.dot(delta, forward))
         self.last_position = xy
+        x, y = xy - self.odom_offset
+        pose = (x, y, pose[2])
         traveled = self.distance_m - self.stage_start_m
         new_scan = scan_stamp != self.last_scan_stamp
         new_image = image_stamp != self.last_image_stamp

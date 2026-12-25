@@ -127,3 +127,26 @@ def test_distance_is_measured_from_start_not_boot():
     assert course.state == 'start_and_brake'
     tick(20.1, 9.1, 2.0)
     assert np.isclose(course.distance_m, 0.1)
+
+
+def test_odometry_jump_cannot_count_a_block_as_passed():
+    course = CheckpointCourse(CheckpointConfig(block_pass_margin_m=0.12))
+    block = np.array([[0.29, 0.10], [0.30, 0.11], [0.31, 0.12]])
+
+    def tick(stamp, x, scan=EMPTY):
+        return course.step(stamp * 0.1, (x, 0.0, 0.0), 0.0, 0.0,
+                           scan, stamp, stamp, 0.0, True, False)
+
+    tick(0, 0.0)
+    for stamp in range(1, 4):
+        tick(stamp, 0.0, block)
+    assert course.block is not None
+    assert tick(4, 2.0) is None
+    assert course.distance_m == 0.0
+    assert course.blocks_passed == 0
+    assert course.state == 'blocks'
+
+    for stamp, x in enumerate((2.15, 2.30, 2.45), start=5):
+        tick(stamp, x)
+    assert np.isclose(course.distance_m, 0.45)
+    assert course.blocks_passed == 1
