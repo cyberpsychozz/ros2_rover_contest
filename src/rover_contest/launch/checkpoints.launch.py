@@ -15,6 +15,8 @@ def generate_launch_description():
             'checkpoint_config',
             default_value=PathJoinSubstitution([share, 'config', 'checkpoints.yaml']),
         ),
+        DeclareLaunchArgument('wait_for_green', default_value='true', choices=['true', 'false'],
+                              description='Stand still after enable_control until the light is green'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([share, 'launch', 'lane.launch.py'])),
             launch_arguments={
@@ -22,6 +24,7 @@ def generate_launch_description():
                 'detector_config': LaunchConfiguration('detector_config'),
                 'brake_delay_s': LaunchConfiguration('brake_delay_s'),
                 'checkpoint_config': LaunchConfiguration('checkpoint_config'),
+                'wait_for_green': LaunchConfiguration('wait_for_green'),
             }.items(),
         ),
     ])

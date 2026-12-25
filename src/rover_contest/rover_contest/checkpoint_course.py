@@ -10,6 +10,7 @@ from .track import clamp, local_point, world_points, wrap
 
 @dataclass(frozen=True)
 class CheckpointConfig:
+    green_frames: int = 3
     block_detect_m: float = 0.60
     block_pass_margin_m: float = 0.28
     block_min_spacing_m: float = 0.30
@@ -44,12 +45,15 @@ class CheckpointConfig:
 class CheckpointCourse:
     """Return an overriding (v, w) for station manoeuvres, or None to follow the lane."""
 
-    def __init__(self, config: CheckpointConfig):
+    def __init__(self, config: CheckpointConfig, wait_for_green=True):
         self.config = config
+        self.wait_for_green = wait_for_green
         self.reset()
 
     def reset(self):
-        self.state = 'start_and_brake'
+        self.state = 'wait_green' if self.wait_for_green else 'start_and_brake'
+        self.green_frames = 0
+        self.manual_go = False
         self.fault = ''
         self.blocks_passed = 0
         self.block = None
@@ -89,8 +93,15 @@ class CheckpointCourse:
         self.state = 'fault'
         return (0.0, 0.0)
 
+    def go(self):
+        """Start on the next step without waiting for green."""
+        if self.state == 'wait_green':
+            self.manual_go = True
+
     def invalidate_observations(self):
         self.candidate_scans = self.bay_scans = self.blue_frames = self.gate_scans = 0
+        self.green_frames = 0
+        self.manual_go = False
 
     def observe_block(self, pose, scan, new_scan):
         cfg = self.config
@@ -192,9 +203,21 @@ class CheckpointCourse:
                 clamp(2.0 * wrap(bay_yaw - pose[2]), -0.35, 0.35))
 
     def step(self, now, pose, linear, angular, scan, scan_stamp, image_stamp, blue_fraction,
-             brake_done, gate_scan_usable):
+             brake_done, gate_scan_usable, light_green=False):
         if self.state in ('fault', 'done'):
             return (0.0, 0.0)
+        new_scan = scan_stamp != self.last_scan_stamp
+        new_image = image_stamp != self.last_image_stamp
+        self.last_scan_stamp = scan_stamp
+        self.last_image_stamp = image_stamp
+        if self.state == 'wait_green':
+            if new_image:
+                self.green_frames = self.green_frames + 1 if light_green else 0
+            if not self.manual_go and self.green_frames < self.config.green_frames:
+                return (0.0, 0.0)
+            # Positions seen while waiting were never stored, so the pose below becomes
+            # the origin and distance_m starts from zero here.
+            self.change('start_and_brake', now)
         xy = np.asarray(pose[:2])
         if self.last_position is not None:
             delta = xy - self.last_position
@@ -208,10 +231,6 @@ class CheckpointCourse:
         x, y = xy - self.odom_offset
         pose = (x, y, pose[2])
         traveled = self.distance_m - self.stage_start_m
-        new_scan = scan_stamp != self.last_scan_stamp
-        new_image = image_stamp != self.last_image_stamp
-        self.last_scan_stamp = scan_stamp
-        self.last_image_stamp = image_stamp
         stopped = abs(linear) < 0.025 and abs(angular) < 0.10
         cfg = self.config
 
