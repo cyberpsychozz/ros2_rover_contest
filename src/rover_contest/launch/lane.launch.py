@@ -6,16 +6,20 @@ from launch_ros.actions import Node
 
 
 # ---------------------------------------------------------------------------
-# FILL IN AFTER THE BENCH TEST (my_temp_tasks/01-speed-and-lane.md, part A).
-# The values below are NOT measured: they only keep the old behaviour.
-#   thrust_per_ms  speed ladder A4: thrust sent / real speed in m/s (tape and stopwatch)
-#   max_thrust     speed ladder A4: the largest thrust that still makes it faster
-#   odom_scale     push test A2: real metres / metres reported by /odom
-# All three can be tried from the command line first, e.g. odom_scale:=0.9
+# Bench test of 2026-12-25 (my_temp_tasks/bench-report-2026-12-25.md).
+#   thrust_per_ms  the Pixhawk aims at about 1.5 m/s of real speed per 1.0 of thrust
+#   odom_scale     real metres / metres reported by /odom, average of 8 pushes
+# Tuned on a computer model of the robot that matches the bench runs, NOT on the track:
+#   speed_gain, speed_integral, start_thrust, brake_thrust   see SpeedController in mavlink_bridge.py
+# max_thrust was not measured separately.
 # ---------------------------------------------------------------------------
-THRUST_PER_MS = '3.5'
+THRUST_PER_MS = '0.67'
 MAX_THRUST = '0.85'
-ODOM_SCALE = '1.0'
+ODOM_SCALE = '0.75'
+SPEED_GAIN = '4.0'
+SPEED_INTEGRAL = '6.0'
+START_THRUST = '0.70'
+BRAKE_THRUST = '0.30'
 
 
 def _create_nodes(context):
@@ -49,6 +53,10 @@ def _create_nodes(context):
                 'thrust_per_ms': float(LaunchConfiguration('thrust_per_ms').perform(context)),
                 'max_thrust': float(LaunchConfiguration('max_thrust').perform(context)),
                 'odom_scale': float(LaunchConfiguration('odom_scale').perform(context)),
+                'speed_gain': float(LaunchConfiguration('speed_gain').perform(context)),
+                'speed_integral': float(LaunchConfiguration('speed_integral').perform(context)),
+                'start_thrust': float(LaunchConfiguration('start_thrust').perform(context)),
+                'brake_thrust': float(LaunchConfiguration('brake_thrust').perform(context)),
                 'stop_on_zero': False,
             }],
         ),
@@ -103,8 +111,8 @@ def generate_launch_description():
         DeclareLaunchArgument('baudrate', default_value='57600'),
         DeclareLaunchArgument('launch_camera', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('video_device', default_value='/dev/video0'),
-        DeclareLaunchArgument('min_linear', default_value='0.04'),
-        DeclareLaunchArgument('max_linear', default_value='0.26'),
+        DeclareLaunchArgument('min_linear', default_value='0.10'),
+        DeclareLaunchArgument('max_linear', default_value='0.30'),
         DeclareLaunchArgument('bend_linear', default_value='0.20',
                               description='Speed in the tightest bends, m/s; max_linear is for straights'),
         DeclareLaunchArgument('stop_off_lane', default_value='false',
@@ -115,6 +123,14 @@ def generate_launch_description():
                               description='Upper limit of the thrust number, 0..1'),
         DeclareLaunchArgument('odom_scale', default_value=ODOM_SCALE,
                               description='Real metres / reported metres, from the push test'),
+        DeclareLaunchArgument('speed_gain', default_value=SPEED_GAIN,
+                              description='Extra speed asked per 1 m/s of speed error; 0 = off'),
+        DeclareLaunchArgument('speed_integral', default_value=SPEED_INTEGRAL,
+                              description='How fast a lasting speed error is removed; 0 = off'),
+        DeclareLaunchArgument('start_thrust', default_value=START_THRUST,
+                              description='Least thrust until the wheels turn; 0 = off'),
+        DeclareLaunchArgument('brake_thrust', default_value=BRAKE_THRUST,
+                              description='Short reverse request when stopping; 0 = off'),
         DeclareLaunchArgument('max_angular', default_value='0.85'),
         DeclareLaunchArgument('kp', default_value='1.40'),
         DeclareLaunchArgument('ki', default_value='0.0'),

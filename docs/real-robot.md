@@ -31,7 +31,7 @@
   - диагностический JSON в `/mavlink/status` (`hb_ok`, `armed`, `mode`, `odom_ok`, `yaw_deg`, `servo`, `enabled`, `problems`).
 - **ROS 2 `/cmd_vel` -> Pixhawk**:
   - подписка на `geometry_msgs/TwistStamped` в `/cmd_vel` (допускаются `frame_id` `base_link`, `base_footprint` или пустой);
-  - преобразование `angular.z` (+CCW) в `yaw_rate` NED (+CW) через `ros_vw_to_ned_yaw_rate`, перевод `linear.x` в тягу (`thrust = clamp(v * thrust_per_ms, max_thrust)`, по умолчанию `thrust_per_ms=3.5`, `max_thrust=0.60`) и отправка `SET_ATTITUDE_TARGET` (`type_mask=0x83`);
+  - преобразование `angular.z` (+CCW) в `yaw_rate` NED (+CW) через `ros_vw_to_ned_yaw_rate`, перевод `linear.x` в тягу (`thrust = clamp(v * thrust_per_ms, max_thrust)`, по умолчанию у узла `thrust_per_ms=3.5`, `max_thrust=0.60`; `lane.launch.py` задаёт значения стендового теста 25.12 и включает регулятор скорости `SpeedController`: толчок при старте и поправку по скорости из `/odom`) и отправка `SET_ATTITUDE_TARGET` (`type_mask=0x83`);
   - при `stop_on_zero=False` (значение по умолчанию) команда `(0.0, 0.0)` удерживает робота на месте нулевой тягой, не сбрасывая разрешение на движение.
 - **Сервисы безопасности и watchdog**:
   - `/robocar/check_ready` (`std_srvs/srv/Trigger`) — проверяет `HEARTBEAT`, `armed`, `Guided=15`, свежесть `/odom` и `/scan`;

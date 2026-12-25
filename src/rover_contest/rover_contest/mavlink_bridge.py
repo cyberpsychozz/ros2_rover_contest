@@ -161,6 +161,80 @@ def scale_odom(x: float, y: float, v: float, scale: float) -> tuple[float, float
     return x * scale, y * scale, v * scale
 
 
+class SpeedController:
+    """Turn the wanted speed into thrust, using the speed the wheels really have.
+
+    The Pixhawk treats thrust as a requested speed and builds up motor power slowly: after a
+    small request the robot stands still for seconds. So this controller
+      1. asks for a lot (start_thrust) until the wheels turn, for BOOST_S at most;
+      2. asks for more than needed while too slow and for less while too fast (gain);
+      3. remembers a lasting error and removes it (integral), within a limit;
+      4. on a stop asks for a little reverse (brake_thrust) until the robot is slow. On a plain
+         zero the Pixhawk lets go of its built-up motor power slowly and the robot rolls on.
+    All speeds are real m/s. With the last four arguments at 0 it is a plain conversion.
+    """
+
+    MOVING = 0.04          # m/s: the wheels certainly turn
+    STANDING = 0.02        # m/s: the wheels certainly stand
+    BOOST_S = 1.5          # a blocked robot must not be pushed at start_thrust forever
+    MAX_CORRECTION = 0.5   # m/s, limit of the remembered error
+    BRAKE_UNTIL = 0.08     # m/s: below this the Pixhawk switches the motors off by itself
+    BRAKE_S = 1.5          # longest braking, so that a wrong speed report cannot drive us back
+
+    def __init__(self, thrust_per_ms: float, max_thrust: float,
+                 gain: float = 0.0, integral: float = 0.0, start_thrust: float = 0.0,
+                 brake_thrust: float = 0.0) -> None:
+        self.thrust_per_ms, self.max_thrust = thrust_per_ms, max_thrust
+        self.gain, self.integral = gain, integral
+        self.start_thrust, self.brake_thrust = start_thrust, brake_thrust
+        self.reset()
+
+    def reset(self) -> None:
+        self.direction = 0
+        self.moving = False
+        self.standing_s = 0.0
+        self.correction = 0.0
+        self.braking = 0       # direction we are stopping from, 0 when not braking
+        self.braking_s = 0.0
+
+    def step(self, wanted: float, measured: float | None, dt: float) -> float:
+        """measured is None when the odometry is stale: then there is no boost and no correction."""
+        direction = 0 if abs(wanted) < 1e-4 else (1 if wanted > 0.0 else -1)
+        if direction != self.direction:  # a stop or a change of direction starts from scratch
+            stopping_from = self.direction if direction == 0 else 0
+            self.reset()
+            self.direction, self.braking = direction, stopping_from
+        if direction == 0:
+            return self._brake(measured, dt)
+        if measured is None:
+            self.reset()
+            return speed_to_thrust(wanted, self.thrust_per_ms, self.max_thrust)
+
+        # From here on speeds count in the wanted direction, so reversing works the same way.
+        wanted, measured = abs(wanted), measured * direction
+        if measured > self.MOVING:
+            self.moving, self.standing_s = True, 0.0
+        elif measured < self.STANDING:
+            self.moving = False
+            self.standing_s += dt
+        error = wanted - measured
+        thrust = self.thrust_per_ms * (wanted + self.gain * error + self.correction)
+        # Remember the error only while rolling and while more or less thrust can still help.
+        useless = (thrust >= self.max_thrust and error > 0.0) or (thrust <= 0.0 and error < 0.0)
+        if self.moving and not useless:
+            self.correction = clamp(self.correction + self.integral * error * dt, self.MAX_CORRECTION)
+        if not self.moving and self.standing_s <= self.BOOST_S:
+            thrust = max(thrust, self.start_thrust)
+        # Never ask for the opposite direction to slow down.
+        return direction * min(max(thrust, 0.0), self.max_thrust)
+
+    def _brake(self, measured: float | None, dt: float) -> float:
+        self.braking_s += dt
+        if measured is None or measured * self.braking < self.BRAKE_UNTIL or self.braking_s > self.BRAKE_S:
+            self.braking = 0   # done: from now on it is a plain zero
+        return -self.braking * min(self.brake_thrust, self.max_thrust)
+
+
 class SerialPort:
     """Non-blocking POSIX serial wrapper using termios."""
 
@@ -214,6 +288,20 @@ class MavlinkBridgeNode(Node):
             value = getattr(self, name)
             if not (math.isfinite(value) and value > 0.0):
                 raise ValueError(f'{name} must be a positive number, got {value}')
+        # Speed control, see SpeedController. All four at 0 = off, thrust is v * thrust_per_ms.
+        self.speed = SpeedController(
+            self.thrust_per_ms, self.max_thrust,
+            gain=float(self.declare_parameter('speed_gain', 0.0).value),
+            integral=float(self.declare_parameter('speed_integral', 0.0).value),
+            start_thrust=float(self.declare_parameter('start_thrust', 0.0).value),
+            brake_thrust=float(self.declare_parameter('brake_thrust', 0.0).value),
+        )
+        for name in ('gain', 'integral', 'start_thrust', 'brake_thrust'):
+            value = getattr(self.speed, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(f'speed control: {name} must be 0 or more, got {value}')
+        self.speed_mono = None
+        self.thrust = 0.0
         self.cmd_timeout = float(self.declare_parameter('cmd_timeout_s', 0.50).value)
         self.stream_hz = float(self.declare_parameter('stream_hz', 20.0).value)
         self.stop_on_zero = bool(self.declare_parameter('stop_on_zero', False).value)
@@ -282,9 +370,22 @@ class MavlinkBridgeNode(Node):
         self.send_command_long(MAV_CMD_SET_MESSAGE_INTERVAL, MSG_ATTITUDE, interval_us)
         self.send_command_long(MAV_CMD_SET_MESSAGE_INTERVAL, MSG_LOCAL_POSITION_NED, interval_us)
 
+    def measured_speed(self) -> float | None:
+        """Real forward speed from the wheels, or None if it is older than 0.3 s."""
+        if self.pos_mono is None or self.yaw_ned is None or time.monotonic() - self.pos_mono > 0.3:
+            return None
+        v, _w = ned_vel_to_body_vw(self.ned_vel[0], self.ned_vel[1], self.yaw_ned, self.yawspeed_ned)
+        return v * self.odom_scale
+
+    def thrust_for(self, v: float) -> float:
+        now = time.monotonic()
+        dt = 0.0 if self.speed_mono is None else min(now - self.speed_mono, 0.2)
+        self.speed_mono = now
+        return self.speed.step(v, self.measured_speed(), dt)
+
     def send_velocity(self, v: float, w: float) -> None:
         t_ms = int((time.monotonic() - self.boot_time) * 1000.0) & 0xFFFFFFFF
-        thrust = speed_to_thrust(v, self.thrust_per_ms, self.max_thrust)
+        thrust = self.thrust = self.thrust_for(v)
         yaw_rate = ros_vw_to_ned_yaw_rate(w)
         payload = struct.pack(
             '<IffffffffBBB',
@@ -323,6 +424,7 @@ class MavlinkBridgeNode(Node):
         was_enabled = self.enabled
         self.enabled = False
         self.last_cmd = None
+        self.speed.reset()
         if was_enabled:
             self.send_velocity(0.0, 0.0)
             if request_hold:
@@ -366,6 +468,7 @@ class MavlinkBridgeNode(Node):
             return resp
         self.enabled = True
         self.last_cmd = None
+        self.speed.reset()
         self.publish_status()
         resp.success = True
         resp.message = 'Control enabled; streaming /cmd_vel to Pixhawk Guided'
@@ -467,6 +570,7 @@ class MavlinkBridgeNode(Node):
             'servo': None if self.servo is None else list(self.servo),
             'enabled': self.enabled,
             'odom_scale': self.odom_scale,
+            'thrust': round(self.thrust, 2),
             'problems': self.readiness_problems(),
         }
         self.status_pub.publish(String(data=json.dumps(payload)))

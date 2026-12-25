@@ -409,7 +409,7 @@ def hide_blocks(points: np.ndarray, scan: np.ndarray) -> np.ndarray:
 class LineMemory:
     """Remember where a line was after it left the picture, until the wheels have passed it.
 
-    Points are kept in the /odom frame. Odometry drifts, so nothing is trusted for long, and a
+    Points are kept in the frame of ShortRangePose. Odometry drifts, so nothing is trusted for long, and a
     spot the camera can see right now is always taken from the camera instead.
     """
 
@@ -444,6 +444,25 @@ class LineMemory:
         stamps = np.tile([now, self.travelled], (len(seen), 1))
         self.points = np.vstack((kept, np.hstack((to_world(seen, pose), stamps))))
         return np.vstack((local, seen))
+
+
+class ShortRangePose:
+    """Position and heading added up from wheel speed and gyro turn rate.
+
+    The heading in /odom sometimes moves while the robot stands still (32 degrees in 30 s in
+    run_20261225_152319, while the gyro said it was not turning). Adding up the gyro is better
+    for the few seconds LineMemory needs, but it drifts too: do not use it for longer."""
+
+    def __init__(self) -> None:
+        self.pose = (0.0, 0.0, 0.0)
+        self.time: float | None = None
+
+    def update(self, v: float, w: float, now: float) -> None:
+        dt = 0.0 if self.time is None else min(max(now - self.time, 0.0), 0.3)
+        self.time = now
+        x, y, yaw = self.pose
+        middle = yaw + 0.5 * w * dt
+        self.pose = (x + v * dt * float(np.cos(middle)), y + v * dt * float(np.sin(middle)), yaw + w * dt)
 
 
 def to_local(points: np.ndarray, pose) -> np.ndarray:
@@ -820,6 +839,7 @@ def main(args=None) -> None:
             self.course_pose = (0.0, 0.0, 0.0)
             self.course_velocity = (0.0, 0.0)
             self.odom_mono = None
+            self.short_pose = ShortRangePose()
             self.mavlink_mono = None
             self.blue_fraction = 0.0
             self.gate_scan_usable = False
@@ -882,7 +902,7 @@ def main(args=None) -> None:
             view = self.scanner.scan(bgr)
             self.clear_m = view.clear_m
             odom_fresh = self.odom_mono is not None and now - self.odom_mono < 0.3
-            pose = self.course_pose if odom_fresh else None
+            pose = self.short_pose.pose if odom_fresh else None
             scan_fresh = self.scan_mono is not None and now - self.scan_mono < 0.5
             scan = self.scan if scan_fresh else np.empty((0, 2))
             self.yellow_points = self.yellow_memory.update(hide_blocks(view.yellow, scan), pose, now)
@@ -969,6 +989,7 @@ def main(args=None) -> None:
             self.course_pose = (p.x, p.y, yaw)
             self.course_velocity = (v, w)
             self.odom_mono = monotonic()
+            self.short_pose.update(v, w, self.odom_mono)
 
         def on_image(self, msg: Image) -> None:
             try:

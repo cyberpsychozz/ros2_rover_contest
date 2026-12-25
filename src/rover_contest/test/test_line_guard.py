@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from rover_contest.lane_follower import (
+    ShortRangePose,
     CAMERA_DEPTH_K,
     CAMERA_X_M,
     LANE_WIDTH_M,
@@ -259,3 +260,13 @@ def test_lines_crossed_while_parking_do_not_stop_the_robot_later(drive):  # noqa
         run_frames(robot, draw_road())
         assert robot.speed[0] > 0.0
     drive(scenario, checkpoints=True, wait_for_green=False, enable_brake_stop=False, stop_off_lane=True)
+
+
+def test_short_range_pose_follows_the_gyro():
+    pose = ShortRangePose()
+    for i in range(41):                      # 2 s at 0.2 m/s, turning left 45 degrees per second
+        pose.update(0.2, np.pi / 4, 0.05 * i)
+    radius = 0.2 / (np.pi / 4)
+    assert np.allclose(pose.pose, (radius, radius, np.pi / 2), atol=0.002)
+    pose.update(0.0, 0.0, 60.0)              # a long gap must not be driven through
+    assert np.allclose(pose.pose, (radius, radius, np.pi / 2), atol=0.002)

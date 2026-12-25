@@ -92,7 +92,7 @@ def test_attitude_target_roundtrip():
 
 
 def test_speed_to_thrust():
-    # Defaults of lane.launch.py: the old behaviour.
+    # Before the bench test: 3.5 asked for more than the motors can do.
     assert math.isclose(speed_to_thrust(0.10, 3.5, 0.85), 0.35)
     assert speed_to_thrust(0.26, 3.5, 0.85) == 0.85   # 0.91 is cut: more speed is not possible
     assert speed_to_thrust(-0.26, 3.5, 0.85) == -0.85
@@ -144,7 +144,7 @@ def test_published_odometry_is_scaled_but_heading_is_not():
 
 def test_status_reports_odom_scale():
     node = bare_bridge(
-        odom_scale=0.75, pos_mono=None, hb_mono=None, armed=False, mode=4, yaw_ned=None, servo=None,
+        odom_scale=0.75, thrust=0.0, pos_mono=None, hb_mono=None, armed=False, mode=4, yaw_ned=None, servo=None,
         enabled=False, att_mono=None, scan_mono=None, status_pub=Recorder(),
     )
     node.publish_status()
