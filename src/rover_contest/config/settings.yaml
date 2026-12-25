@@ -58,9 +58,14 @@ lane_follower:
     # --- Line guard: steers away from a line, whatever else wants to steer --------------------
     guard_margin_m: 0.05          # react when a line is closer to the wheels than this
     guard_margin_avoid_m: 0.015   # the same beside a block, where the robot has to come nearer
-    guard_ahead_m: 0.42           # look at the lines up to here
+    guard_path_m: 0.30            # check the way of the wheels this far ahead. SIM
+    guard_path_avoid_m: 0.09      # the same beside a block. SIM
+    guard_turn_delay_s: 0.20      # the robot starts to turn this late (measured 0.20-0.25)
+    guard_return: 0.30            # already too close: get away by this much per metre at least. SIM
+    guard_ahead_m: 0.42           # use line points up to here
     line_memory_s: 3.0            # remember lines that left the picture for this long ...
     line_memory_m: 0.60           # ... and this far
+    line_flicker_s: 0.30          # keep a line the camera does not see any more for this long
     stop_off_lane: false          # stop after crossing a line. Off: a false alarm would end the attempt
     false_lane_jump_px: 155.0     # the lane jumped sideways by more than this: do not believe it
     false_lane_stop_s: 0.5        # only such lanes for this long: stop

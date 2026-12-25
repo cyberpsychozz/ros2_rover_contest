@@ -16,9 +16,10 @@ from .block_gap import BlockConfig, BlockPilot, something_ahead
 from .brake_zone import BrakeConfig, BrakeStop, last_bar
 from .checkpoint_course import CheckpointConfig, CheckpointCourse
 from .geometry import CAMERA_DEPTH_K, CAMERA_X_M, LANE_WIDTH_M, WHEEL_HALF_M
+from .line_guard import GuardConfig, safe_turn
 from .perception import blocked, scan_points
-from .track import clamp
 from .stopping import StopConfig
+from .track import clamp
 from .traffic_light import LightConfig, LightDetection, find_green_light
 
 
@@ -264,6 +265,7 @@ class LaneConfig:
     guard_ahead_m: float = 0.42
     line_memory_s: float = 3.0
     line_memory_m: float = 0.60
+    line_flicker_s: float = 0.30
     false_lane_jump_px: float = 155.0
     false_lane_stop_s: float = 0.5
     false_lane_accept_s: float = 1.5
@@ -313,7 +315,8 @@ class RoadScanner:
         value = hsv[:, :, 2].astype(np.int16)
         yellow, bright = self.detector.line_masks(strip, hsv)
         road = ~(yellow | bright)
-        yellow_pts, white_pts, pairs = [], [], []
+        yellow_pts, white_pts, pairs, corner_pts = [], [], [], []
+        corner = None     # tape we are following although it does not pass the edge test, see below
         for i in range(len(self.rows)):
             if CAMERA_X_M + self.depth_m[i] > LINES_AHEAD_M:
                 break
@@ -323,15 +326,36 @@ class RoadScanner:
             right_ok = right is not None and self._is_edge(i, right, 1, bright[i], bright[i], road)
             if left_ok:
                 yellow_pts.append(self._to_ground(i, left, w))
+                corner = yellow_pts[-1]
+            elif corner is not None:
+                # The inside of a left bend: behind it the road goes on, like behind a bar. It is
+                # still our line if it continues the piece of line in the rows before.
+                run = self._joined_run(i, yellow[i], corner, w)
+                corner = run[-1] if len(run) else None
+                corner_pts.extend(run)
             if right_ok:
                 white_pts.append(self._to_ground(i, right, w))
             if left_ok and right_ok:
                 pairs.append((self.rows[i], left, right))
         yellow_far, white_far = (drop_lonely(np.array(p).reshape(-1, 2)) for p in (yellow_pts, white_pts))
+        near = yellow_far[yellow_far[:, 0] <= self.guard_ahead_m]
+        inside = np.array([p for p in corner_pts if p[0] <= self.guard_ahead_m]).reshape(-1, 2)
         return RoadView(
-            yellow_far[yellow_far[:, 0] <= self.guard_ahead_m], white_far[white_far[:, 0] <= self.guard_ahead_m],
+            np.vstack((near, inside)), white_far[white_far[:, 0] <= self.guard_ahead_m],
             self._clear_ahead(road), yellow_far, white_far, np.array(pairs, float).reshape(-1, 3),
         )
+
+    def _joined_run(self, i, yellow, last, w) -> list:
+        """Points every 3 cm on the yellow run of this row that starts where the line was one row before."""
+        xs = np.flatnonzero(yellow)
+        if len(xs) < 2:
+            return []
+        for run in np.split(xs, np.where(np.diff(xs) > 4)[0] + 1):
+            left, right = self._to_ground(i, run[0], w), self._to_ground(i, run[-1], w)
+            if right[1] - 0.05 <= last[1] <= left[1] + 0.05 and left[1] - right[1] <= 0.25 \
+                    and last[0] + 0.10 >= right[0]:
+                return [(right[0], y) for y in np.arange(left[1], right[1], -0.03)] + [right]
+        return []
 
     def _to_ground(self, i: int, u: float, w: int) -> tuple[float, float]:
         return CAMERA_X_M + self.depth_m[i], (0.5 * w - u) / self.px_per_m[i]
@@ -470,6 +494,7 @@ class LineMemory:
 
     def __init__(self, config: LaneConfig = LaneConfig()) -> None:
         self.max_age_s, self.max_travel_m = config.line_memory_s, config.line_memory_m
+        self.flicker_s = config.line_flicker_s
         self.clear()
 
     def clear(self) -> None:
@@ -492,7 +517,9 @@ class LineMemory:
         kept = self.points[(now - self.points[:, 2] <= self.max_age_s)
                            & (self.travelled - self.points[:, 3] <= self.max_travel_m)]
         local = to_local(kept[:, :2], pose)
-        hidden = (local[:, 0] > GUARD_BEHIND_M) & ~in_picture(local)
+        # A spot in the picture is taken from the camera, but one bad frame must not erase the line.
+        fresh = now - kept[:, 2] <= self.flicker_s
+        hidden = (local[:, 0] > GUARD_BEHIND_M) & (fresh | ~in_picture(local))
         kept, local = kept[hidden], local[hidden]
         stamps = np.tile([now, self.travelled], (len(seen), 1))
         self.points = np.vstack((kept, np.hstack((to_world(seen, pose), stamps))))
@@ -539,33 +566,11 @@ def in_picture(points: np.ndarray) -> np.ndarray:
     """Which ground points RoadScanner can see now: at least 13 cm ahead and inside the frame.
 
     The half-width of the picture on the ground is 320 px / px_per_m, which works out as
-    a fixed fraction of the distance."""
+    a fixed fraction of the distance. At the border of the picture the floor behind the tape is cut off
+    and the tape cannot be recognised, so the last 6 cm do not count as visible."""
     ahead = points[:, 0] - CAMERA_X_M
     half_width = 320.0 * LANE_WIDTH_M / (7.131 * CAMERA_DEPTH_K) * ahead
-    return (ahead > 0.13) & (np.abs(points[:, 1]) < half_width)
-
-
-def line_push(points: np.ndarray, side: float, margin: float, ahead_m: float = GUARD_AHEAD_M) -> float:
-    """How strongly to steer away from one line, 0..1. side is +1 for the left line, -1 for the right.
-
-    Full strength when the line is under the wheel path, less when it is still far ahead."""
-    near = points[(points[:, 0] >= GUARD_BEHIND_M) & (points[:, 0] <= ahead_m)]
-    if len(near) < 2:
-        return 0.0
-    clearance = side * near[:, 1] - WHEEL_HALF_M
-    push = np.clip((margin - clearance) / (margin + WHEEL_HALF_M), 0.0, 1.0)
-    push *= 1.0 - 0.5 * np.clip(near[:, 0] / ahead_m, 0.0, 1.0)
-    return float(np.sort(push)[-2])  # second largest, so that one noisy point cannot steer
-
-
-def guard_steering(w: float, push: float, max_w: float) -> float:
-    """push > 0: turn left at least this much; push < 0: turn right at least this much.
-    Never weakens a turn that already goes the right way."""
-    if push > 0.0:
-        return max(w, push * max_w)
-    if push < 0.0:
-        return min(w, push * max_w)
-    return w
+    return (ahead > 0.13) & (np.abs(points[:, 1]) < half_width - 0.06)
 
 
 def line_crossed(yellow: np.ndarray, white: np.ndarray) -> bool:
@@ -817,10 +822,7 @@ def main(args=None) -> None:
             self.max_linear = setting('max_linear', 0.26)
             # max_linear is for straights, bend_linear for the tightest bends.
             self.bend_linear = setting('bend_linear', 0.20)
-            # The guard steers away when a line is closer to the wheels than this. While going
-            # round a block the lane centre does not matter, so the robot may come nearer.
-            self.guard_margin_m = setting('guard_margin_m', 0.05)
-            self.guard_margin_avoid_m = setting('guard_margin_avoid_m', 0.015)
+            self.guard_config = config(GuardConfig)
             # Off by default: a false alarm would end an attempt, a touched line costs one point.
             self.stop_off_lane = setting('stop_off_lane', False)
             self.min_linear = setting('min_linear', 0.04)
@@ -933,11 +935,11 @@ def main(args=None) -> None:
         def steer_off_lines(self, w: float, avoiding: bool) -> float:
             """The line guard has the last word on steering, also while going round a block:
             touching a line is a sure loss, and a block still ahead stops the robot anyway."""
-            margin = self.guard_margin_avoid_m if avoiding else self.guard_margin_m
-            ahead = self.lane_config.guard_ahead_m
-            self.guard_push = (line_push(self.white_points, -1.0, margin, ahead)
-                               - line_push(self.yellow_points, 1.0, margin, ahead))
-            return guard_steering(w, self.guard_push, self.max_angular)
+            v, w_now = self.course_velocity if self.odom_mono is not None else (self.min_linear, w)
+            safe = safe_turn(w, self.yellow_points, self.white_points, max(v, self.min_linear), w_now,
+                             self.max_angular, self.guard_config, avoiding)
+            self.guard_push = (safe - w) / self.max_angular
+            return safe
 
         def reset_brake(self) -> None:
             """Arm the braking-zone stop, or keep it off until the rover really starts."""
@@ -1180,10 +1182,10 @@ def main(args=None) -> None:
                                     self.lane_config.bend_near_m)
                 self.bend_v = ease_speed(target, self.bend_v, dt, self.lane_config.speed_up_per_s)
                 v = min(v, self.bend_v)
-                if avoidance and something_ahead(self.scan, self.block_config.block_see_m):
-                    v = min(v, self.avoid_speed_cap)
                 if brake_limit is not None:
                     v = min(v, brake_limit)
+                if avoidance and something_ahead(self.scan, self.block_config.block_see_m):
+                    v = min(v, self.avoid_speed_cap)
                 w = self.steer_off_lines(w, avoiding=False)
                 guard_works = abs(self.guard_push) > 0.10  # less than that is normal lane keeping
                 if guard_works or self.tracker.suspicious:

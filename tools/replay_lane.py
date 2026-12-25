@@ -69,11 +69,11 @@ def load_hand_walk(folder: Path):
     return frames, [], scans, []
 
 
-def draw(image, view, lane, out: Path, text: str) -> None:
+def draw(image, view, lane, horizon: float, out: Path, text: str) -> None:
     def pixel(x, y):
         depth = x - lane.CAMERA_X_M
         below = lane.CAMERA_DEPTH_K / depth
-        return int(320 - y * 7.131 / lane.LANE_WIDTH_M * below), int(245.4 + below)
+        return int(320 - y * 7.131 / lane.LANE_WIDTH_M * below), int(horizon + below)
     vis = image.copy()
     for points, color in ((view.yellow, (0, 0, 255)), (view.white, (255, 0, 255))):
         for x, y in points:
@@ -93,20 +93,23 @@ def main() -> None:
     parser.add_argument('--frames', default='', help='first-last, numbered as in the file names')
     parser.add_argument('--verbose', action='store_true')
     parser.add_argument('--draw', type=Path)
-    parser.add_argument('--margin', type=float, default=0.05)
+    parser.add_argument('--horizon', type=float, help='camera horizon row; the robot measures it at the start')
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.package))
     import yaml
     from rover_contest import lane_follower as lane
     thresholds = yaml.safe_load(args.config.read_text())['lane_follower']['ros__parameters']
+    if args.horizon:
+        thresholds['lane_width_y0'] = args.horizon
     detector = lane.LaneDetector(**thresholds)
     is_run = (args.folder / 'telemetry.jsonl').exists()
     frames, poses, scans, w_cmds = (load_run if is_run else load_hand_walk)(args.folder)
     first, last = (int(v) for v in args.frames.split('-')) if args.frames else (0, 10**9)
 
-    new_code = hasattr(lane, 'RoadScanner')
+    new_code = hasattr(lane, 'safe_turn')
     if new_code:
+        guard = lane.GuardConfig()
         scanner, tracker = lane.RoadScanner(detector), lane.LaneTracker()
         yellow_memory, white_memory = lane.LineMemory(), lane.LineMemory()
     prev_center, spent, rows = None, 0.0, []
@@ -125,7 +128,9 @@ def main() -> None:
             scan = np.empty((0, 2)) if scan is None else scan
             yellow = yellow_memory.update(lane.hide_blocks(view.yellow, scan), pose, t)
             white = white_memory.update(lane.hide_blocks(view.white, scan), pose, t)
-            push = lane.line_push(white, -1.0, args.margin) - lane.line_push(yellow, 1.0, args.margin)
+            # What the robot would want here: only the P part of the steering, at 0.25 m/s.
+            wanted = float(np.clip(1.4 * det.error, -0.85, 0.85)) if det.valid else 0.0
+            push = (lane.safe_turn(wanted, yellow, white, 0.25, wanted, 0.85, guard) - wanted) / 0.85
             row = dict(n=number, t=t, valid=valid_raw, both=det.both_edges_rows, err=det.error,
                        push=push, side='white' if push > 0 else 'yellow' if push < 0 else '-',
                        points=(len(yellow), len(white)), clear=view.clear_m,
@@ -142,12 +147,12 @@ def main() -> None:
                 print(' '.join(f'{k}={v:+.2f}' if isinstance(v, float) else f'{k}={v}' for k, v in row.items()))
             if args.draw and new_code:
                 args.draw.mkdir(parents=True, exist_ok=True)
-                draw(image, view, lane, args.draw / path.name, f"push={push:+.2f} {row['side']} clear={view.clear_m:.2f}")
+                draw(image, view, lane, detector.lane_width_y0, args.draw / path.name, f"push={push:+.2f} {row['side']} clear={view.clear_m:.2f}")
 
     n = len(rows)
     print(f'frames {n}, valid {sum(r["valid"] for r in rows)}, both lines {sum(r["both"] > 0 for r in rows)}')
     if new_code:
-        for name, test in (('guard fires', lambda r: r['push'] != 0), ('jumped lane', lambda r: r['jump']),
+        for name, test in (('guard steers', lambda r: abs(r['push']) > 0.01), ('guard steers hard', lambda r: abs(r['push']) > 0.5), ('jumped lane', lambda r: r['jump']),
                            ('stop: jumped lane', lambda r: r['stop']), ('stop: line crossed', lambda r: r['crossed'])):
             hit = [r['n'] for r in rows if test(r)]
             print(f'{name}: {len(hit)} ({100 * len(hit) / max(1, n):.1f}%) {hit if len(hit) < 60 else ""}')

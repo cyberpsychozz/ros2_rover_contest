@@ -18,11 +18,10 @@ from rover_contest.lane_follower import (
     RoadScanner,
     bend_speed,
     ease_speed,
-    guard_steering,
     hide_blocks,
     line_crossed,
-    line_push,
 )
+from rover_contest.line_guard import GuardConfig, safe_turn, wheel_clearance
 
 from test_wait_green_node import drive  # noqa: F401 (a pytest fixture)
 
@@ -50,9 +49,17 @@ def draw_road(left=0.325, right=-0.325, bend=0.0, stop_line_m=None, road_end_m=N
     return image
 
 
-def push_from(image, margin=0.05):
+def straight_line(y, start=-0.10, end=0.42):
+    return np.column_stack((np.arange(start, end, 0.03), np.full(len(np.arange(start, end, 0.03)), y)))
+
+
+def steer(yellow, white, wanted=0.0, w_now=0.0):
+    return safe_turn(wanted, yellow, white, 0.20, w_now, 0.85, GuardConfig())
+
+
+def push_from(image):
     view = RoadScanner(LaneDetector()).scan(image)
-    return line_push(view.white, -1.0, margin) - line_push(view.yellow, 1.0, margin)
+    return steer(view.yellow, view.white)
 
 
 @pytest.mark.parametrize('half_width', [0.325, 0.25, 0.20])
@@ -86,12 +93,13 @@ def test_block_with_the_colour_of_a_line_is_left_to_the_avoidance():
 @pytest.mark.parametrize('odom_error', [1.0, 1.35])
 def test_line_is_remembered_until_the_wheels_have_passed(odom_error):
     memory = LineMemory()
-    seen = np.array([[0.15, -0.05], [0.18, -0.05]])
+    seen = straight_line(-0.05, start=0.20, end=0.40)
     points = memory.update(seen, (0.0, 0.0, 0.0), 0.0)
-    for step in range(1, 10):  # drive 2 cm at a time at 0.2 m/s; the line has left the picture
+    # Drive 2 cm at a time at 0.2 m/s; the line has left the picture. Nearer to its end no turn helps any more.
+    for step in range(1, 6):
         real = 0.02 * step
         points = memory.update(EMPTY, (real * odom_error, 0.0, 0.0), 0.1 * step)
-        assert line_push(points, -1.0, 0.05) > 0.2, f'forgotten after {real:.2f} m'
+        assert steer(EMPTY, points) > 0.2, f'forgotten after {real:.2f} m'
 
 
 def test_memory_expires_by_age_distance_and_position_jump():
@@ -112,11 +120,37 @@ def test_memory_follows_a_turn():
     assert np.allclose(points, [[-0.10, -0.10], [-0.10, -0.12]])
 
 
-def test_guard_steering_only_strengthens_the_way_out():
-    assert guard_steering(-0.5, 0.4, 0.85) == pytest.approx(0.34)  # overrides a turn towards the line
-    assert guard_steering(0.6, 0.4, 0.85) == 0.6                   # already turning away harder
-    assert guard_steering(0.5, -0.4, 0.85) == pytest.approx(-0.34)
-    assert guard_steering(0.3, 0.0, 0.85) == 0.3
+def test_one_bad_picture_does_not_erase_a_line_that_should_be_visible():
+    memory, seen = LineMemory(), np.array([[0.30, -0.12], [0.33, -0.12]])
+    memory.update(seen, (0.0, 0.0, 0.0), 0.0)
+    assert len(memory.update(EMPTY, (0.0, 0.0, 0.0), 0.1)) == 2
+    assert len(memory.update(EMPTY, (0.0, 0.0, 0.0), 0.5)) == 0    # it is really gone
+
+
+def test_guard_leaves_a_safe_turn_alone():
+    for wanted in (-0.3, 0.0, 0.3):
+        assert steer(straight_line(0.32), straight_line(-0.32), wanted) == wanted
+
+
+def test_guard_never_weakens_a_turn_away_from_the_line():
+    white = straight_line(-0.14)                       # 3 cm from the right wheel
+    assert steer(EMPTY, white, -0.5) > 0.0
+    assert steer(EMPTY, white, 0.6) == 0.6
+    assert steer(straight_line(0.14), EMPTY, 0.5) < 0.0
+
+
+def test_guard_looks_along_the_curve_and_not_straight_ahead():
+    # The inside of a left bend: the line is far from the way straight ahead, but the turn cuts the corner.
+    corner = np.array([[0.20, 0.17], [0.22, 0.17], [0.24, 0.17], [0.26, 0.17]])
+    assert wheel_clearance(corner, EMPTY, 0.25, 0.8, [0.8]).min() < 0.03
+    assert steer(corner, EMPTY, 0.8, w_now=0.8) < 0.7
+    assert steer(corner, EMPTY, 0.0) == 0.0
+
+
+def test_beside_a_block_the_robot_may_come_nearer_to_the_line():
+    white = straight_line(-0.14)
+    assert steer(EMPTY, white) > 0.0
+    assert safe_turn(0.0, EMPTY, white, 0.15, 0.0, 0.85, avoiding=True) == 0.0
 
 
 def test_line_under_the_robot_on_the_wrong_side_means_crossed():
@@ -234,6 +268,7 @@ def test_line_guard_wins_over_the_gap_at_the_line(drive):  # noqa: F811
     def scenario(robot):
         run_frames(robot, draw_road(0.10, -0.55), BLOCK_ON_THE_RIGHT)   # the yellow line is at the left wheel
         robot.node.pilot.step = lambda *args: (0.15, 0.5, 'passing_block')  # whatever the pilot wants
+        robot.node.yellow_points = straight_line(0.10)    # beside the wheel, remembered from earlier pictures
         robot.node.tick()
         assert robot.status['guard'] < 0.0
         assert robot.speed[1] < 0.0        # the robot turns away from the line

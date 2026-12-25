@@ -1,7 +1,10 @@
 """Parts of a lap in the track simulator: the real node, drawn pictures, a model of the motors."""
+import numpy as np
 import pytest
 
-from track_sim import World, drive_lap, motors
+from rover_contest.lane_follower import LaneDetector, RoadScanner
+
+from track_sim import YELLOW, World, drive_lap, motors, picture, place
 
 
 @pytest.mark.parametrize('rover', ['as measured', 'weak battery', 'slow reports'])
@@ -10,3 +13,20 @@ def test_stops_inside_the_braking_zone(rover):
     seconds, inside = notes['brake_at']
     assert 0.05 < inside < 0.31          # the axle, in the 36 cm long zone
     assert notes['brake_stop_s'] >= 1.0 and seconds < 12.0 and notes['line'] == []
+
+
+def test_inside_of_the_zigzag_bend_is_recognised():
+    """Where the yellow line turns away, picture rows cross it lengthwise. It must still be found."""
+    world, pose = World(), (1.86, 1.48, 2.48)
+    view = RoadScanner(LaneDetector()).scan(picture(world, pose, np.random.default_rng(0)))
+    found = place(view.yellow, pose)
+    assert found[:, 0].min() < 1.50                      # the top of the bend, not only the part before it
+    kinds = [world.ground(found + shift)[0] == YELLOW for shift in np.array([(0, 0), (0, -.02), (-.02, 0), (0, .02)])]
+    assert np.any(kinds, axis=0).mean() > 0.9            # and these points really are on the line
+
+
+@pytest.mark.parametrize('seed, rover', [(0, 'as measured'), (1, 'slow reports'), (4, 'weak battery')])
+def test_zigzag_without_touching_a_line(seed, rover):
+    notes, lap = drive_lap(World(), seconds=40, seed=seed, start=(1.30, -1.74, 0.0), stage='blocks',
+                           rover=motors.ROVERS[rover], until=lambda lap: lap.pose[1] > 1.2 and lap.pose[0] < 0.55)
+    assert notes['line'] == [] and lap.pose[0] < 0.6

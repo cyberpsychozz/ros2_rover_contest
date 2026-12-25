@@ -20,6 +20,8 @@ The repository is split into two independent stacks. When changing one, don't br
   - `src/rover_contest/launch/real.launch.py` — runs `race_node` on the real robot (`allow_real_time: true`)
   - `src/rover_contest/rover_contest/mavlink_bridge.py` — our own MAVLink v2 ↔ ROS 2 bridge with no external dependencies
   - `src/rover_contest/rover_contest/lane_follower.py` — tape detector, PID, stop in the yellow zone, optional `CheckpointCourse` launch
+  - `src/rover_contest/rover_contest/line_guard.py` — last word on steering: keeps the predicted way of the wheels off the lines
+  - `src/rover_contest/rover_contest/brake_zone.py`, `stopping.py` — stop in the braking zone; stop at a chosen place
   - `src/rover_contest/rover_contest/block_gap.py` — driving through the gap beside a block (lane from the camera minus block from the lidar), no ROS inside
   - `src/rover_contest/test/track_sim.py` — closed-loop simulator for tests: the real `lane_follower` node with a drawn camera picture and lidar on the track map (`test/data/track_map.png`), no ROS or Gazebo needed
   - `src/rover_contest/rover_contest/checkpoint_course.py` — checkpoint state machine (green traffic light → 3 blocks → blue parking → barrier → finish)
