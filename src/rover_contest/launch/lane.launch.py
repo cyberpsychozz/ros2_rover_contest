@@ -5,10 +5,24 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+# ---------------------------------------------------------------------------
+# FILL IN AFTER THE BENCH TEST (my_temp_tasks/01-speed-and-lane.md, part A).
+# The values below are NOT measured: they only keep the old behaviour.
+#   thrust_per_ms  speed ladder A4: thrust sent / real speed in m/s (tape and stopwatch)
+#   max_thrust     speed ladder A4: the largest thrust that still makes it faster
+#   odom_scale     push test A2: real metres / metres reported by /odom
+# All three can be tried from the command line first, e.g. odom_scale:=0.9
+# ---------------------------------------------------------------------------
+THRUST_PER_MS = '3.5'
+MAX_THRUST = '0.85'
+ODOM_SCALE = '1.0'
+
+
 def _create_nodes(context):
     max_linear = float(LaunchConfiguration('max_linear').perform(context))
     min_linear = float(LaunchConfiguration('min_linear').perform(context))
     max_angular = float(LaunchConfiguration('max_angular').perform(context))
+    bend_linear = float(LaunchConfiguration('bend_linear').perform(context))
     baudrate = int(LaunchConfiguration('baudrate').perform(context))
     kp = float(LaunchConfiguration('kp').perform(context))
     ki = float(LaunchConfiguration('ki').perform(context))
@@ -32,7 +46,9 @@ def _create_nodes(context):
                 'baudrate': baudrate,
                 'max_linear': max_linear,
                 'max_angular': max_angular,
-                'max_thrust': 0.85,
+                'thrust_per_ms': float(LaunchConfiguration('thrust_per_ms').perform(context)),
+                'max_thrust': float(LaunchConfiguration('max_thrust').perform(context)),
+                'odom_scale': float(LaunchConfiguration('odom_scale').perform(context)),
                 'stop_on_zero': False,
             }],
         ),
@@ -63,6 +79,8 @@ def _create_nodes(context):
                 'cmd_frame_id': 'base_link',
                 'min_linear': min_linear,
                 'max_linear': max_linear,
+                'bend_linear': bend_linear,
+                'stop_off_lane': LaunchConfiguration('stop_off_lane').perform(context).lower() in ('1', 'true', 'yes'),
                 'max_angular': max_angular,
                 'kp': kp,
                 'ki': ki,
@@ -87,6 +105,16 @@ def generate_launch_description():
         DeclareLaunchArgument('video_device', default_value='/dev/video0'),
         DeclareLaunchArgument('min_linear', default_value='0.04'),
         DeclareLaunchArgument('max_linear', default_value='0.26'),
+        DeclareLaunchArgument('bend_linear', default_value='0.20',
+                              description='Speed in the tightest bends, m/s; max_linear is for straights'),
+        DeclareLaunchArgument('stop_off_lane', default_value='false',
+                              description='Stop when a line runs under the robot on the wrong side'),
+        DeclareLaunchArgument('thrust_per_ms', default_value=THRUST_PER_MS,
+                              description='Pixhawk thrust per 1 m/s, from the speed ladder'),
+        DeclareLaunchArgument('max_thrust', default_value=MAX_THRUST,
+                              description='Upper limit of the thrust number, 0..1'),
+        DeclareLaunchArgument('odom_scale', default_value=ODOM_SCALE,
+                              description='Real metres / reported metres, from the push test'),
         DeclareLaunchArgument('max_angular', default_value='0.85'),
         DeclareLaunchArgument('kp', default_value='1.40'),
         DeclareLaunchArgument('ki', default_value='0.0'),

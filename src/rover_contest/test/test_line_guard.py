@@ -1,0 +1,261 @@
+"""Line guard, line memory, bend speed and false-lane checks on drawn roads."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from rover_contest.lane_follower import (
+    CAMERA_DEPTH_K,
+    CAMERA_X_M,
+    LANE_WIDTH_M,
+    LaneDetection,
+    LaneDetector,
+    LaneTracker,
+    LineMemory,
+    OffLaneCheck,
+    RoadScanner,
+    bend_speed,
+    ease_speed,
+    guard_steering,
+    hide_blocks,
+    line_crossed,
+    line_push,
+)
+
+from test_wait_green_node import drive  # noqa: F401 (a pytest fixture)
+
+ROAD, FLOOR = (125, 80, 35), (215, 215, 205)
+YELLOW, WHITE = (60, 175, 230), (235, 235, 235)
+EMPTY = np.empty((0, 2))
+
+
+def draw_road(left=0.325, right=-0.325, bend=0.0, stop_line_m=None, road_end_m=None):
+    """Camera picture of a lane. left/right: line positions in metres beside the camera (y, +left).
+    bend: how much both lines shift per metre ahead. stop_line_m: white line across the lane."""
+    image = np.full((480, 640, 3), FLOOR, np.uint8)
+    y_of_u = (320 - np.arange(640))
+    for row in range(250, 480):
+        below = row - 245.4
+        depth = CAMERA_DEPTH_K / below
+        y = y_of_u / (7.131 / LANE_WIDTH_M * below) - bend * depth
+        if road_end_m is not None and depth > road_end_m:
+            continue
+        image[row, (y < left + 0.07) & (y > right - 0.07)] = ROAD   # road and the dark strips
+        image[row, (y > left) & (y < left + 0.03)] = YELLOW
+        image[row, (y < right) & (y > right - 0.03)] = WHITE
+        if stop_line_m is not None and stop_line_m < depth < stop_line_m + 0.03:
+            image[row, (y < left) & (y > right)] = WHITE
+    return image
+
+
+def push_from(image, margin=0.05):
+    view = RoadScanner(LaneDetector()).scan(image)
+    return line_push(view.white, -1.0, margin) - line_push(view.yellow, 1.0, margin)
+
+
+@pytest.mark.parametrize('half_width', [0.325, 0.25, 0.20])
+def test_guard_is_quiet_in_the_middle_of_every_lane_width(half_width):
+    assert push_from(draw_road(half_width, -half_width)) == 0.0
+
+
+def test_guard_reports_the_right_line_on_the_right_side():
+    view = RoadScanner(LaneDetector()).scan(draw_road(0.55, -0.10))
+    assert len(view.white) >= 5
+    assert np.allclose(view.white[:, 1], -0.10, atol=0.02)
+    assert push_from(draw_road(0.55, -0.10)) > 0.2   # white is close on the right: go left
+    assert push_from(draw_road(0.10, -0.55)) < -0.2  # yellow is close on the left: go right
+
+
+def test_stop_line_and_brake_bars_are_not_lane_edges():
+    assert push_from(draw_road(stop_line_m=0.20)) == 0.0
+    image = draw_road()
+    for row in range(330, 415, 22):
+        image[row:row + 10, 150:490] = YELLOW
+    assert push_from(image) == 0.0
+
+
+def test_block_with_the_colour_of_a_line_is_left_to_the_avoidance():
+    line = np.array([[0.30, -0.05], [0.33, -0.05]])
+    block = np.array([[0.28, -0.06], [0.28, 0.0]])
+    assert len(hide_blocks(line, block)) == 0
+    assert len(hide_blocks(line, block + [0.40, 0.0])) == 2  # the block is behind the line
+
+
+@pytest.mark.parametrize('odom_error', [1.0, 1.35])
+def test_line_is_remembered_until_the_wheels_have_passed(odom_error):
+    memory = LineMemory()
+    seen = np.array([[0.15, -0.05], [0.18, -0.05]])
+    points = memory.update(seen, (0.0, 0.0, 0.0), 0.0)
+    for step in range(1, 10):  # drive 2 cm at a time at 0.2 m/s; the line has left the picture
+        real = 0.02 * step
+        points = memory.update(EMPTY, (real * odom_error, 0.0, 0.0), 0.1 * step)
+        assert line_push(points, -1.0, 0.05) > 0.2, f'forgotten after {real:.2f} m'
+
+
+def test_memory_expires_by_age_distance_and_position_jump():
+    seen = np.array([[0.15, -0.05], [0.18, -0.05]])
+    for pose, now in (((0.0, 0.0, 0.0), 3.5), ((0.45, 0.0, 0.0), 0.1)):
+        memory = LineMemory()
+        memory.update(seen, (0.0, 0.0, 0.0), 0.0)
+        assert len(memory.update(EMPTY, pose, now)) == 0
+    memory = LineMemory()
+    memory.update(seen, (0.0, 0.0, 0.0), 0.0)
+    assert len(memory.update(EMPTY, None, 0.1)) == 0  # no odometry: no memory
+
+
+def test_memory_follows_a_turn():
+    memory = LineMemory()
+    memory.update(np.array([[0.10, -0.10], [0.12, -0.10]]), (0.0, 0.0, 0.0), 0.0)
+    points = memory.update(EMPTY, (0.0, 0.0, np.pi / 2), 0.1)  # turned left: the line is now behind
+    assert np.allclose(points, [[-0.10, -0.10], [-0.10, -0.12]])
+
+
+def test_guard_steering_only_strengthens_the_way_out():
+    assert guard_steering(-0.5, 0.4, 0.85) == pytest.approx(0.34)  # overrides a turn towards the line
+    assert guard_steering(0.6, 0.4, 0.85) == 0.6                   # already turning away harder
+    assert guard_steering(0.5, -0.4, 0.85) == pytest.approx(-0.34)
+    assert guard_steering(0.3, 0.0, 0.85) == 0.3
+
+
+def test_line_under_the_robot_on_the_wrong_side_means_crossed():
+    under = np.array([[-0.05, 0.0], [0.0, 0.0], [0.05, 0.0]])
+    assert line_crossed(under + [0.0, -0.06], EMPTY)      # yellow on our right
+    assert line_crossed(EMPTY, under + [0.0, 0.06])       # white on our left
+    assert not line_crossed(under + [0.0, 0.06], under + [0.0, -0.06])
+
+
+def test_off_lane_needs_three_frames_and_clears_with_both_lines():
+    check = OffLaneCheck()
+    assert not check.update(True, 0, 0.0)
+    assert not check.update(True, 0, 0.1)
+    assert check.update(True, 0, 0.2)
+    assert check.update(False, 0, 5.0)       # one line only: still not trusted
+    assert check.update(False, 5, 5.1)
+    assert not check.update(False, 5, 6.2)
+
+
+def test_road_ahead_is_shorter_before_a_bend_but_not_before_a_stop_line():
+    scanner = RoadScanner(LaneDetector())
+    assert scanner.scan(draw_road()).clear_m == pytest.approx(scanner.limit_m)
+    assert scanner.scan(draw_road(stop_line_m=0.5)).clear_m == pytest.approx(scanner.limit_m)
+    assert scanner.scan(draw_road(road_end_m=0.55)).clear_m == pytest.approx(0.55, abs=0.05)
+
+
+def test_bend_speed_and_gentle_acceleration():
+    assert bend_speed(1.2, 1.2, 0.20, 0.30) == pytest.approx(0.30)
+    assert bend_speed(0.5, 1.2, 0.20, 0.30) == pytest.approx(0.20)
+    assert 0.20 < bend_speed(0.8, 1.2, 0.20, 0.30) < 0.30
+    assert bend_speed(0.5, 1.2, 0.20, 0.15) == pytest.approx(0.15)  # never above max_linear
+    assert ease_speed(0.20, 0.30, 0.05) == 0.20
+    assert ease_speed(0.30, 0.20, 0.05) == pytest.approx(0.21)
+
+
+def lane_at(x, both=0):
+    return LaneDetection(True, 0.0, float(x), 5, both, [])
+
+
+def test_jumped_lane_is_not_followed():
+    tracker, detector = LaneTracker(), LaneDetector()
+    tracker.update(lane_at(320), 0.0, detector)
+    det = tracker.update(lane_at(520), 0.1, detector)
+    assert not det.valid and abs(det.error) < 0.01    # keeps steering to the old place
+    assert tracker.suspicious and not tracker.must_stop(0.1)
+    tracker.update(lane_at(520), 0.7, detector)       # no lane for 0.6 s: a fresh start
+    assert not tracker.suspicious
+    for step in range(1, 7):
+        tracker.update(lane_at(250), 0.7 + 0.1 * step, detector)
+    assert tracker.must_stop(1.3)
+    for step in range(7, 18):
+        det = tracker.update(lane_at(250), 0.7 + 0.1 * step, detector)
+    assert det.valid and not tracker.suspicious       # stayed in one place: believed again
+
+
+def test_two_visible_lines_prove_a_jump():
+    tracker, detector = LaneTracker(), LaneDetector()
+    tracker.update(lane_at(320), 0.0, detector)
+    assert tracker.update(lane_at(520, both=3), 0.1, detector).valid
+
+
+def test_lane_width_is_learned_in_the_gate_section():
+    tracker, detector = LaneTracker(), LaneDetector()
+    for step in range(20):
+        det = detector.detect(draw_road(0.20, -0.20), tracker.center_x, tracker.width_scale)
+        assert det.both_edges_rows >= 3
+        tracker.update(det, 0.05 * step, detector)
+    assert tracker.width_scale == pytest.approx(0.62, abs=0.04)
+    only_white = draw_road(0.20, -0.20)
+    only_white[:, :320] = ROAD
+    known = detector.detect(only_white, 320.0, tracker.width_scale)
+    guessed = detector.detect(only_white, 320.0)
+    assert abs(known.error) < 0.06 < abs(guessed.error)
+
+
+# --- the whole node ---
+
+def scan_message(points):
+    """LaserScan with returns at base_link points; the lidar sits at x = -0.13 and looks backwards."""
+    ranges = [3.0] * 720
+    for x, y in points:
+        angle = np.arctan2(-y, -(x + 0.130))
+        ranges[int(round((angle + np.pi) / (2 * np.pi) * 720)) % 720] = float(np.hypot(x + 0.130, y))
+    return SimpleNamespace(ranges=ranges, angle_min=-np.pi, angle_increment=2 * np.pi / 720,
+                           range_min=0.05, range_max=12.0)
+
+
+def run_frames(robot, image, points=(), count=6):
+    for _ in range(count):
+        robot.enable()
+        robot.node.on_scan(scan_message(points))
+        robot.node.on_image(SimpleNamespace(image=image, header=None))
+        for _ in range(2):
+            robot.clock.now += 0.05
+            robot.node.on_odom(robot.odom())
+            robot.node.tick()
+
+
+NO_COURSE = dict(checkpoints=False, enable_brake_stop=False)
+BLOCK_ON_THE_RIGHT = [(0.50, y) for y in (-0.10, -0.08, -0.06, -0.04)]
+
+
+def test_avoidance_still_steers_when_the_line_is_far(drive):  # noqa: F811
+    def scenario(robot):
+        run_frames(robot, draw_road(), BLOCK_ON_THE_RIGHT)
+        assert robot.status['reason'] == 'avoiding_obstacle'
+        assert robot.speed[1] > 0.1  # goes left round the block
+    drive(scenario, **NO_COURSE)
+
+
+def test_line_guard_wins_over_avoidance_at_the_line(drive):  # noqa: F811
+    def scenario(robot):
+        # The lane bends left: its centre is ahead of us, but the yellow line is already near the wheel.
+        run_frames(robot, draw_road(0.0, -0.65, bend=0.6), BLOCK_ON_THE_RIGHT)
+        status = robot.status
+        assert status['avoid_bias'] > 0.0  # the avoidance wants to go left, over the yellow line
+        assert status['guard'] < 0.0
+        assert robot.speed[1] < 0.0        # but the robot does not
+    drive(scenario, **NO_COURSE)
+
+
+@pytest.mark.parametrize('stop_off_lane', [False, True])
+def test_node_stops_after_crossing_a_line_only_if_asked_to(drive, stop_off_lane):  # noqa: F811
+    def scenario(robot):
+        run_frames(robot, draw_road())
+        assert robot.speed[0] > 0.0
+        for _ in range(3):
+            robot.node.off_lane.update(True, 0, robot.clock.now)
+        robot.node.tick()
+        assert (robot.speed == (0.0, 0.0)) == stop_off_lane
+        assert (robot.status['reason'] == 'line_crossed') == stop_off_lane
+    drive(scenario, stop_off_lane=stop_off_lane, **NO_COURSE)
+
+
+def test_lines_crossed_while_parking_do_not_stop_the_robot_later(drive):  # noqa: F811
+    def scenario(robot):
+        run_frames(robot, draw_road())
+        robot.node.off_lane.off_lane = True              # the yellow line was crossed on the way in
+        robot.node.course.step = lambda *args: (0.05, 0.0)  # a parking manoeuvre is in control
+        run_frames(robot, draw_road(), count=1)
+        robot.node.course.step = lambda *args: None      # back to lane following
+        run_frames(robot, draw_road())
+        assert robot.speed[0] > 0.0
+    drive(scenario, checkpoints=True, wait_for_green=False, enable_brake_stop=False, stop_off_lane=True)

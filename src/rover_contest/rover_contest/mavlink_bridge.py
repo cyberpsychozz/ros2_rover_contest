@@ -149,6 +149,18 @@ def ros_vw_to_ned_yaw_rate(angular_z: float) -> float:
     return -angular_z
 
 
+def speed_to_thrust(v: float, thrust_per_ms: float, max_thrust: float) -> float:
+    """Convert a speed in m/s to the Pixhawk thrust number (-1..1), limited to max_thrust."""
+    if abs(v) < 1e-4:
+        return 0.0
+    return clamp(v * thrust_per_ms, max_thrust)
+
+
+def scale_odom(x: float, y: float, v: float, scale: float) -> tuple[float, float, float]:
+    """Turn reported wheel distances into real metres. The heading comes from the gyro: not scaled."""
+    return x * scale, y * scale, v * scale
+
+
 class SerialPort:
     """Non-blocking POSIX serial wrapper using termios."""
 
@@ -195,6 +207,13 @@ class MavlinkBridgeNode(Node):
         self.max_angular = float(self.declare_parameter('max_angular', 0.30).value)
         self.thrust_per_ms = float(self.declare_parameter('thrust_per_ms', 3.5).value)
         self.max_thrust = float(self.declare_parameter('max_thrust', 0.60).value)
+        # Real metres / reported metres, from the push test. 1.0 = no correction.
+        # Use this OR correct WENC_CPR / WENC_RADIUS on the Pixhawk, never both.
+        self.odom_scale = float(self.declare_parameter('odom_scale', 1.0).value)
+        for name in ('thrust_per_ms', 'max_thrust', 'odom_scale'):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f'{name} must be a positive number, got {value}')
         self.cmd_timeout = float(self.declare_parameter('cmd_timeout_s', 0.50).value)
         self.stream_hz = float(self.declare_parameter('stream_hz', 20.0).value)
         self.stop_on_zero = bool(self.declare_parameter('stop_on_zero', False).value)
@@ -265,7 +284,7 @@ class MavlinkBridgeNode(Node):
 
     def send_velocity(self, v: float, w: float) -> None:
         t_ms = int((time.monotonic() - self.boot_time) * 1000.0) & 0xFFFFFFFF
-        thrust = 0.0 if abs(v) < 1e-4 else clamp(v * self.thrust_per_ms, self.max_thrust)
+        thrust = speed_to_thrust(v, self.thrust_per_ms, self.max_thrust)
         yaw_rate = ros_vw_to_ned_yaw_rate(w)
         payload = struct.pack(
             '<IffffffffBBB',
@@ -409,6 +428,7 @@ class MavlinkBridgeNode(Node):
             self.origin = (self.ned_pos[0], self.ned_pos[1], self.yaw_ned)
         x, y, yaw = ned_to_ros_planar(self.ned_pos[0], self.ned_pos[1], self.yaw_ned, self.origin)
         v_fwd, w_ros = ned_vel_to_body_vw(self.ned_vel[0], self.ned_vel[1], self.yaw_ned, self.yawspeed_ned)
+        x, y, v_fwd = scale_odom(x, y, v_fwd, self.odom_scale)
         stamp = self.get_clock().now().to_msg()
         qz = math.sin(0.5 * yaw)
         qw = math.cos(0.5 * yaw)
@@ -446,6 +466,7 @@ class MavlinkBridgeNode(Node):
             'yaw_deg': None if self.yaw_ned is None else round(math.degrees(self.yaw_ned), 1),
             'servo': None if self.servo is None else list(self.servo),
             'enabled': self.enabled,
+            'odom_scale': self.odom_scale,
             'problems': self.readiness_problems(),
         }
         self.status_pub.publish(String(data=json.dumps(payload)))
