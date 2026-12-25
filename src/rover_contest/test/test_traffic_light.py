@@ -27,8 +27,16 @@ def start_line(lamp=None, at=(134, 232), radius=6, size=(640, 480)):
     return cv.resize(cv.cvtColor(hsv, cv.COLOR_HSV2BGR), size, interpolation=cv.INTER_NEAREST)
 
 
-def test_green_lamp_is_found_on_either_side():
-    for x in (134, 500):
+@pytest.mark.parametrize('color', ['red', 'green'])
+def test_real_lamp(color):
+    # 50x50 crops of raw camera frames from the run of 2026-12-25, robot at the start line.
+    image = start_line()
+    image[205:255, 54:104] = cv.imread(str(Path(__file__).parent / 'data' / f'light_{color}.png'))
+    assert find_green_light(image, CFG).green == (color == 'green')
+
+
+def test_green_lamp_is_found_across_the_region():
+    for x in (72, 134, 300):
         found = find_green_light(start_line(GREEN, at=(x, 232)), CFG)
         assert found.green
         assert abs(found.blob[0] - x) <= 1 and abs(found.blob[1] - 232) <= 1
@@ -44,11 +52,12 @@ def test_blob_must_have_lamp_size_and_position():
     assert find_green_light(start_line(GREEN, radius=2), CFG).state == 'too_small'
     assert find_green_light(start_line(GREEN, radius=25, at=(134, 200)), CFG).state == 'too_big'
     assert find_green_light(start_line(GREEN, at=(134, 40)), CFG).state == 'outside_region'
+    assert find_green_light(start_line(GREEN, at=(500, 232)), CFG).state == 'outside_region'
 
 
 def test_large_green_object_is_not_cropped_to_lamp_size():
     # Only the lower edge of this object is inside the region.
-    image = start_line(GREEN, at=(400, 102), radius=40)
+    image = start_line(GREEN, at=(270, 132), radius=40)
     assert not find_green_light(image, CFG).green
 
 
@@ -69,7 +78,7 @@ def test_invalid_settings_are_rejected():
     with pytest.raises(ValueError):
         LightConfig(light_y_min=300, light_y_max=200)
     with pytest.raises(ValueError):
-        LightConfig(light_blob_min_px=500)
+        LightConfig(light_blob_min_px=900)
 
 
 def test_config_file_matches_parameter_names_and_types():

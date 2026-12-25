@@ -1,24 +1,27 @@
 lane_follower:
   ros__parameters:
     # --- Start traffic light ---
-    # PROVISIONAL, NOT TESTED ON THE REAL LIGHT for red and yellow. The green values were
-    # measured on 26 saved frames of one run (lamp at x=134 y=232, hue 79, about 105 px).
-    # Re-tune on frames saved at the start line: docs/real-robot.md, "Светофор".
+    # Tuned on saved frames of the real light from two runs, 2026-12-25 the latest: green lamp
+    # at x=72..134 y=225..240, hue 79, 49..394 px; nothing else green above 34 px in the region.
+    # Red was checked on real frames too. YELLOW IS NOT TESTED ON THE REAL LIGHT.
+    # To re-tune, save frames at the start line: docs/real-robot.md, "Светофор".
     # Pixels are for a 640x480 image. Keep whole numbers here: ROS rejects 40.0 for an integer.
     #
-    # Where the centre of the lamp may be. y_max stays above the turquoise start floor.
+    # Where the centre of the lamp may be: left half, above the turquoise start floor.
+    # If the light is moved to the right side, set light_x_max: 640.
     light_x_min: 0
-    light_x_max: 640
-    light_y_min: 140
+    light_x_max: 320
+    light_y_min: 170
     light_y_max: 255
     # Green colour in OpenCV HSV (hue 0..179). Daylight windows have hue 90 and above.
     light_h_min: 60
     light_h_max: 88
     light_s_min: 150
-    light_v_min: 110
+    # The lamp centre is overexposed to white, only its dimmer glow is green.
+    light_v_min: 60
     # Lamp size: number of green pixels in one connected blob.
     light_blob_min_px: 40
-    light_blob_max_px: 400
+    light_blob_max_px: 800
     # Different camera frames in a row that must show green before the start.
     green_frames: 3
 

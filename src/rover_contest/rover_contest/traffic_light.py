@@ -14,15 +14,15 @@ class LightConfig:
     """Pixel values are for a 640x480 frame and are scaled to the actual size."""
 
     light_x_min: int = 0
-    light_x_max: int = 640
-    light_y_min: int = 140
+    light_x_max: int = 320
+    light_y_min: int = 170
     light_y_max: int = 255
     light_h_min: int = 60
     light_h_max: int = 88
     light_s_min: int = 150
-    light_v_min: int = 110
+    light_v_min: int = 60
     light_blob_min_px: int = 40
-    light_blob_max_px: int = 400
+    light_blob_max_px: int = 800
 
     def __post_init__(self):
         if not (

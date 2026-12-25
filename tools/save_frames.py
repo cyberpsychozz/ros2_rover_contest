@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Save raw /camera/image_raw frames as PNG, e.g. for tuning the traffic light detector.
 
-Only listens to the camera, publishes nothing. Example: python3 save_frames.py red
+Only listens to the camera, publishes nothing. Record one whole traffic light cycle:
+python3 save_frames.py cycle --count 200 --every 0.2 --timeout 60
 """
 import argparse
 import time
@@ -16,7 +17,7 @@ from sensor_msgs.msg import Image
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('label', help='what is shown: red, yellow, green, off')
+    parser.add_argument('label', help='file name prefix, e.g. cycle')
     parser.add_argument('--count', type=int, default=20)
     parser.add_argument('--every', type=float, default=0.3, help='seconds between saved frames')
     parser.add_argument('--timeout', type=float, default=30.0)
