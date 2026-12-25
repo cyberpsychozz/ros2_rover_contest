@@ -35,6 +35,8 @@ The repository is split into two independent stacks. When changing one, don't br
   - `tools/record_run.py`, `tools/run_archive.py` — one folder per driving attempt in `~/runs` (telemetry, lidar, pictures, logs, settings used); download it as one zip from `http://<robot>:8080/runs`
   - `datasets/hand_walk/` — a recorded full lap of the real track (`hand_walk.mp4`, `hand_walk.tgz`)
 
+**What changed, why, and how to switch it off or revert it: `docs/changelog.md`.** Read it before changing driving code.
+
 Detailed documentation: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simulation.md`, `docs/architecture.md`, `docs/results.md`.
 
 ## 2. Parallel work and Git rules
@@ -57,6 +59,7 @@ Detailed documentation: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simul
   - `docs/real-robot.md`
   Do not overwrite them wholesale or revert other people's changes — make targeted edits and coordinate the parameter/topic interface.
 - **Isolating new features**: put new stages and modes in separate modules with an enable flag and safe defaults (following the pattern of `checkpoint_course.py` and `checkpoints: true` in `checkpoints.launch.py`), so that the base `lane.launch.py` and `race.launch.py` keep working as before.
+- **Changelog**: every commit that changes how the robot drives, a setting or a tool gets an entry in `docs/changelog.md` with its hash, reason, settings, files and how it was checked (simulator, recordings or track). The rules are at the end of that file.
 - **Commits**: do not commit build artifacts and caches (`build/`, `install/`, `log/`, `runs/`, `__pycache__/`, `.pytest_cache/`) or temporary files.
 
 ## 3. Hardware and safety invariants (`Orange Pi` + `Pixhawk`)
@@ -94,10 +97,9 @@ Run all commands from the root of `ros2_rover_contest`. **Keep the existing `PYT
     tools/tune_lane.py tools/auto_tune_lane.py tools/live_view.py
   PYTHONPATH="src/rover_contest:$PYTHONPATH" pytest -v src/rover_contest/test
   ```
-- On the robot (ROS 2 Lyrical, `ROS_DOMAIN_ID=23`):
+- On the robot (ROS 2 Lyrical, ROS domain 69, set in `tools/robot-env.bash`):
   ```bash
-  source /opt/ros/lyrical/setup.bash
-  export ROS_DOMAIN_ID=23
+  source tools/robot-env.bash
   colcon build --symlink-install --cmake-args -DBUILD_TESTING=OFF
   PYTHONPATH="src/rover_contest:$PYTHONPATH" pytest -v src/rover_contest/test
   ```
