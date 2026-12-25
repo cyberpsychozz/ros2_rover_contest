@@ -14,6 +14,7 @@ import numpy as np
 from .checkpoint_course import CheckpointConfig, CheckpointCourse
 from .perception import blocked, scan_points
 from .track import clamp
+from .traffic_light import LightConfig, LightDetection, find_green_light
 
 
 @dataclass
@@ -365,6 +366,7 @@ def main(args=None) -> None:
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, LaserScan
     from std_msgs.msg import String
+    from std_srvs.srv import Trigger
 
     class LaneFollowerNode(Node):
         def __init__(self) -> None:
@@ -394,7 +396,14 @@ def main(args=None) -> None:
                 self.course = CheckpointCourse(CheckpointConfig(**{
                     name: self.declare_parameter(name, value).value
                     for name, value in vars(CheckpointConfig()).items()
-                }))
+                }), wait_for_green=bool(self.declare_parameter('wait_for_green', True).value))
+                self.light_config = LightConfig(**{
+                    name: self.declare_parameter(name, value).value
+                    for name, value in vars(LightConfig()).items()
+                })
+            self.light = LightDetection()
+            self.sensors_ok = False
+            self.control_ok = False
             self.course_pose = (0.0, 0.0, 0.0)
             self.course_velocity = (0.0, 0.0)
             self.odom_mono = None
@@ -422,9 +431,7 @@ def main(args=None) -> None:
             self.last_ctrl_mono: float | None = None
             self.prev_center_x: float | None = None
             self.last_det = LaneDetection(False, 0.0, None, 0, 0, [])
-            self.brake_state = 'armed' if self.enable_brake_stop else 'done'
-            self.brake_frames = 0
-            self.brake_since: float | None = None
+            self.reset_brake()
             self.last_brake_frac = 0.0
             self.prev_avoid_bias = 0.0
             self.control_enabled = False
@@ -439,11 +446,38 @@ def main(args=None) -> None:
             self.create_subscription(String, '/mavlink/status', self.on_mavlink_status, 10)
             if self.course is not None:
                 self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
+                self.create_service(Trigger, '/checkpoints/go', self.on_go)
             self.create_timer(0.05, self.tick)
             self.get_logger().info(
                 f'Lane follower started (ROI={self.detector.roi_y_start}..{self.detector.roi_y_end}, '
                 f'v={self.min_linear:.2f}..{self.max_linear:.2f}, max_w={self.max_angular:.2f})'
             )
+
+        def reset_brake(self) -> None:
+            """Arm the braking-zone stop, or keep it off until the rover really starts."""
+            if not self.enable_brake_stop:
+                self.brake_state = 'done'
+            elif self.course is not None and self.course.state == 'wait_green':
+                self.brake_state = 'waiting'
+            else:
+                self.brake_state = 'armed'
+            self.brake_frames = 0
+            self.brake_since: float | None = None
+
+        def on_go(self, _req, resp):
+            resp.success = False
+            if self.course.state != 'wait_green':
+                resp.message = f'Not waiting for green, stage is {self.course.state}'
+            elif not self.control_ok:
+                resp.message = 'Control is not enabled, call /robocar/enable_control first'
+            elif not self.sensors_ok:
+                resp.message = 'Camera, LiDAR or /odom is stale, see ages_s in /lane/status'
+            else:
+                self.course.go()
+                resp.success = True
+                resp.message = 'Manual go: starting without waiting for green'
+            self.get_logger().info(resp.message)
+            return resp
 
         def on_mavlink_status(self, msg: String) -> None:
             try:
@@ -453,18 +487,14 @@ def main(args=None) -> None:
             self.mavlink_mono = monotonic()
             # Arm braking-zone stop fresh on every start; never consume it while disarmed/disabled!
             if enabled and not self.control_enabled and self.enable_brake_stop:
-                self.brake_state = 'armed'
-                self.brake_frames = 0
-                self.brake_since = None
                 if self.course is not None:
                     self.course.reset()
                     self.pid.reset()
                     self.prev_avoid_bias = 0.0
-                self.get_logger().info('Control enabled: braking-zone stop armed')
+                self.reset_brake()
+                self.get_logger().info(f'Control enabled: braking-zone stop {self.brake_state}')
             elif not enabled and self.control_enabled and self.enable_brake_stop:
-                self.brake_state = 'armed'
-                self.brake_frames = 0
-                self.brake_since = None
+                self.reset_brake()
             self.control_enabled = enabled
 
         def on_scan(self, msg: LaserScan) -> None:
@@ -503,6 +533,9 @@ def main(args=None) -> None:
                 return
             now = monotonic()
             self.cam_mono = now
+            if self.course is not None:
+                watching = self.course.state == 'wait_green'
+                self.light = find_green_light(bgr, self.light_config) if watching else LightDetection()
             if self.course is not None and self.course.state == 'seek_parking':
                 h, w = bgr.shape[:2]
                 band = bgr[h * 2 // 3:h * 7 // 8, w // 4:w * 3 // 4]
@@ -582,6 +615,7 @@ def main(args=None) -> None:
             if self.course is not None:
                 avoidance = avoidance and self.course.allow_avoidance
                 sensors_ok = sensors_ok and odom_age is not None and odom_age < 0.5
+                self.sensors_ok, self.control_ok = sensors_ok, control_ok
                 if not sensors_ok or not control_ok:
                     self.course.invalidate_observations()
                 else:
@@ -589,11 +623,14 @@ def main(args=None) -> None:
                     station_cmd = self.course.step(
                         now, self.course_pose, *self.course_velocity, self.scan,
                         self.scan_mono, self.cam_mono, self.blue_fraction,
-                        self.brake_state == 'done', self.gate_scan_usable,
+                        self.brake_state == 'done', self.gate_scan_usable, self.light.green,
                     )
                     avoidance = self.avoid_obstacles and self.course.allow_avoidance
                     if self.course.state != stage:
                         self.get_logger().info(f'Checkpoint: {stage} -> {self.course.state}')
+                        if stage == 'wait_green':
+                            self.reset_brake()
+                            self.light = LightDetection()
                         self.pid.reset()
                         self.prev_avoid_bias = 0.0
 
@@ -677,6 +714,9 @@ def main(args=None) -> None:
                     report.update(
                         checkpoint=self.course.state,
                         checkpoint_fault=self.course.fault,
+                        light=self.light.state,
+                        light_blob=self.light.blob,
+                        green_frames=self.course.green_frames,
                         blocks_passed=self.course.blocks_passed,
                         odom_distance_m=round(self.course.distance_m, 2),
                         parking_blue_fraction=round(self.blue_fraction, 3),

@@ -13,11 +13,14 @@ def generate_launch_description():
             'checkpoint_config',
             default_value=PathJoinSubstitution([share, 'config', 'checkpoints.yaml']),
         ),
+        DeclareLaunchArgument('wait_for_green', default_value='true', choices=['true', 'false'],
+                              description='Stand still after enable_control until the light is green'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution([share, 'launch', 'lane.launch.py'])),
             launch_arguments={
                 'max_linear': LaunchConfiguration('max_linear'),
                 'checkpoint_config': LaunchConfiguration('checkpoint_config'),
+                'wait_for_green': LaunchConfiguration('wait_for_green'),
             }.items(),
         ),
     ])

@@ -14,7 +14,7 @@ def test_three_distinct_passes_and_full_checkpoint_sequence():
         parking_search_start_m=0.25, parking_search_limit_m=0.7,
         gate_search_start_m=0.25, gate_search_limit_m=0.7, finish_distance_m=0.3,
     )
-    course = CheckpointCourse(cfg)
+    course = CheckpointCourse(cfg, wait_for_green=False)
     time = 0.0
 
     def tick(x, y=0.0, yaw=0.0, *, scan=EMPTY, blue=0.0, brake=True, clear=False, stamp=None):
@@ -109,7 +109,7 @@ def test_closed_gate_timeout_latches_stop():
 
 
 def test_distance_is_measured_from_start_not_boot():
-    course = CheckpointCourse(CheckpointConfig())
+    course = CheckpointCourse(CheckpointConfig(), wait_for_green=False)
 
     def tick(now, x, y=0.0):
         course.step(now, (x, y, 0.0), 0.0, 0.0, EMPTY, now, now, 0.0, False, False)
@@ -127,3 +127,101 @@ def test_distance_is_measured_from_start_not_boot():
     assert course.state == 'start_and_brake'
     tick(20.1, 9.1, 2.0)
     assert np.isclose(course.distance_m, 0.1)
+
+
+class Waiting:
+    """A course standing at the start line, fed with one camera frame per look()."""
+
+    def __init__(self, **kwargs):
+        self.course = CheckpointCourse(CheckpointConfig(), **kwargs)
+        self.time = 0.0
+        self.frame = 0
+
+    def tick(self, green=False, x=0.0, y=0.0, yaw=0.0, brake=False):
+        self.time += 0.05
+        return self.course.step(self.time, (x, y, yaw), 0.0, 0.0, EMPTY, self.time, self.frame,
+                                0.0, brake, False, green)
+
+    def look(self, green=False, **kwargs):
+        self.frame += 1
+        return self.tick(green, **kwargs)
+
+
+def test_stands_still_without_green_and_never_times_out():
+    start = Waiting()
+    for _ in range(50):
+        assert start.look(green=False) == (0.0, 0.0)
+    start.time += 3600.0
+    assert start.look(green=False) == (0.0, 0.0)
+    assert start.course.state == 'wait_green'
+    assert start.course.fault == ''
+
+
+def test_starts_after_three_new_green_frames():
+    start = Waiting()
+    assert start.look(green=True) == (0.0, 0.0)
+    # The control loop is faster than the camera: the same frame counts once.
+    for _ in range(10):
+        assert start.tick(green=True) == (0.0, 0.0)
+    assert start.course.green_frames == 1
+    assert start.look(green=True) == (0.0, 0.0)
+    assert start.look(green=True) is None  # None means "follow the lane"
+    assert start.course.state == 'start_and_brake'
+
+
+def test_other_frame_or_stale_sensors_reset_green_count():
+    start = Waiting()
+    start.look(green=True)
+    start.look(green=True)
+    start.look(green=False)
+    assert start.course.green_frames == 0
+    start.look(green=True)
+    start.look(green=True)
+    start.course.invalidate_observations()
+    # The frame counted before the gap must not be counted again after it.
+    assert start.tick(green=True) == (0.0, 0.0)
+    assert start.course.green_frames == 0
+    start.look(green=True)
+    assert start.look(green=True) == (0.0, 0.0)
+    assert start.look(green=True) is None
+
+
+def test_moving_while_waiting_is_ignored_and_distance_starts_at_zero():
+    start = Waiting()
+    # Drift, a jump, and being carried around and turned.
+    for x, y, yaw in ((0, 0, 0), (0.02, 0.01, 0.1), (40.0, -7.0, 3.0), (-5.0, 2.0, -1.5)):
+        assert start.look(x=x, y=y, yaw=yaw) == (0.0, 0.0)
+    assert start.course.fault == ''
+    assert start.course.distance_m == 0.0
+    for _ in range(3):
+        start.look(green=True, x=9.0, y=2.0)
+    assert start.course.state == 'start_and_brake'
+    assert start.course.distance_m == 0.0
+    start.look(x=9.1, y=2.0)
+    assert np.isclose(start.course.distance_m, 0.1)
+
+
+def test_wait_for_green_false_drives_at_once():
+    start = Waiting(wait_for_green=False)
+    assert start.look(green=False) is None
+    assert start.course.state == 'start_and_brake'
+
+
+def test_manual_go_starts_without_green_and_from_zero():
+    start = Waiting()
+    start.look(x=3.0)
+    start.course.go()
+    assert start.tick(x=5.0) is None
+    assert start.course.state == 'start_and_brake'
+    assert start.course.distance_m == 0.0
+
+
+def test_manual_go_is_not_kept_for_later():
+    start = Waiting()
+    start.course.go()
+    start.course.invalidate_observations()  # sensors dropped out before the next step
+    assert start.look() == (0.0, 0.0)
+    start.course.go()
+    start.course.reset()  # control was switched off and on again
+    assert start.look() == (0.0, 0.0)
+    assert start.course.state == 'wait_green'

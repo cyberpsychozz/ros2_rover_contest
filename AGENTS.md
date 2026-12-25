@@ -20,10 +20,11 @@
   - `src/rover_contest/launch/real.launch.py` — запуск `race_node` на реальном роботе (`allow_real_time: true`)
   - `src/rover_contest/rover_contest/mavlink_bridge.py` — собственный мост MAVLink v2 ↔ ROS 2 без внешних зависимостей
   - `src/rover_contest/rover_contest/lane_follower.py` — детектор лент, PID, стоп в жёлтой зоне, объезд блоков, опциональный запуск `CheckpointCourse`
-  - `src/rover_contest/rover_contest/checkpoint_course.py` — автомат чекпоинтов (3 блока → синяя парковка → шлагбаум → финиш)
-  - `src/rover_contest/config/checkpoints.yaml` — расстояния и геометрия чекпоинтов
+  - `src/rover_contest/rover_contest/checkpoint_course.py` — автомат чекпоинтов (зелёный светофор → 3 блока → синяя парковка → шлагбаум → финиш)
+  - `src/rover_contest/rover_contest/traffic_light.py` — поиск зелёной лампы на кадре для старта `CheckpointCourse`
+  - `src/rover_contest/config/checkpoints.yaml` — расстояния и геометрия чекпоинтов, пороги светофора
   - `lane_thresholds.yaml` — откалиброванные пороги детектора под реальную трассу
-  - `tools/tune_lane.py`, `tools/auto_tune_lane.py`, `tools/live_view.py` — настройка порогов и просмотр камеры/лидара
+  - `tools/tune_lane.py`, `tools/auto_tune_lane.py`, `tools/live_view.py`, `tools/save_frames.py` — настройка порогов, просмотр камеры/лидара и сохранение кадров
   - `datasets/hand_walk/` — записанный полный круг по реальной трассе (`hand_walk.mp4`, `hand_walk.tgz`)
 
 Подробная документация: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simulation.md`, `docs/architecture.md`, `docs/results.md`.
@@ -70,7 +71,7 @@
 - **Камера и трасса**:
   - разрешение `640×480` (`v4l2_camera_node` на `/dev/video0`); модель ширины полосы `width(y) = 7.131 * (y - 245.4)` подогнана по `hand_walk` — при смене угла/высоты камеры её нужно пересчитать (`tools/auto_tune_lane.py`);
   - на реальной трассе есть бирюзово-зелёная зона разгона/торможения, горизонтальные жёлтые полосы торможения, коричневые неровности (попадающие в жёлтую маску) и сильные блики от потолочных ламп;
-  - однократная остановка в жёлтой зоне (`detect_brake_zone`) должна быть привязана к `enabled == True` из `/mavlink/status`, чтобы не расходоваться до старта.
+  - однократная остановка в жёлтой зоне (`detect_brake_zone`) должна быть привязана к `enabled == True` из `/mavlink/status`, а при ожидании светофора — к выходу из `wait_green`, чтобы не расходоваться до старта.
 
 ## 4. Проверки перед коммитом
 
