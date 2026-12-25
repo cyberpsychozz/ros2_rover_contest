@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot live view: log in</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0e1114; color: #e4e9ee; font: 16px system-ui, sans-serif; }
+  form { display: grid; gap: 12px; width: min(300px, 85vw); }
+  h1 { font-size: 20px; margin: 0; }
+  input, button { font: inherit; padding: 12px; border-radius: 6px; border: 1px solid #39424c; background: #171c21; color: inherit; }
+  [role=alert] { color: #ff8a80; min-height: 1.3em; }
+  button { background: #2f6fb5; border-color: #2f6fb5; cursor: pointer; }
+</style>
+<form method="post" action="/login">
+  <h1>Robot live view</h1>
+  <label for="p">Passcode</label>
+  <input id="p" name="passcode" type="password" autocomplete="current-password" autofocus required>
+  <div role="alert"><!--NOTE--></div>
+  <button>Open</button>
+</form>
+</html>

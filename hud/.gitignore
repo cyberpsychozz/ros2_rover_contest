@@ -1,0 +1,5 @@
+# Secrets: every config except the example stays out of git.
+config*.json
+!config.example.json
+__pycache__/
+.pytest_cache/

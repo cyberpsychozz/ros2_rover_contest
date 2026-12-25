@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Robot live view</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <span id="signal" class="chip" role="status">connecting</span>
+    <span id="source" class="chip" hidden></span>
+    <span id="run"></span>
+    <label class="toggle"><input type="checkbox" id="debug"> Debug</label>
+  </header>
+
+  <main id="main">
+    <section id="cameraBox">
+      <div id="picture">
+        <img id="frame" alt="Robot camera" hidden>
+        <div id="pictureNote">no picture yet</div>
+        <div id="noSignal" hidden><b>NO SIGNAL</b><span id="noSignalWhy"></span></div>
+      </div>
+      <div id="hud"></div>
+    </section>
+
+    <section id="mapBox">
+      <h2>Map: raw /odom, not corrected</h2>
+      <canvas id="map"></canvas>
+      <div class="legend">
+        <span class="k trail">trail</span><span class="k stage">stage</span><span class="k block">block counted</span>
+        <span class="k stop">stop</span><span class="k fault">fault</span><span class="k wall">lidar</span>
+      </div>
+      <div id="align"></div>
+      <div id="mapNumbers" class="rows wide"></div>
+    </section>
+
+    <section class="dbg"><h2>Last 20 s</h2>
+      <canvas id="chartSpeed" class="chart"></canvas>
+      <canvas id="chartTurn" class="chart"></canvas>
+      <canvas id="chartLane" class="chart"></canvas>
+    </section>
+    <section class="dbg"><h2>Lidar from above (up = forward)</h2><canvas id="lidar"></canvas></section>
+    <section class="dbg"><h2>Lane and avoidance</h2><div id="lane" class="rows"></div></section>
+    <section class="dbg"><h2>Course</h2><div id="course" class="rows"></div></section>
+    <section class="dbg"><h2>Driving</h2><div id="driving" class="rows"></div><div id="motors"></div></section>
+    <section class="dbg"><h2>Ages and delay</h2><div id="ages" class="rows"></div></section>
+    <section class="dbg"><h2>Warnings</h2><div id="warnings"></div></section>
+    <section class="dbg"><h2>Run</h2><div id="runInfo" class="rows"></div></section>
+  </main>
+</body>
+</html>
