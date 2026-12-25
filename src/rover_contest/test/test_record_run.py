@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 SCRIPT = Path(__file__).resolve().parents[3] / 'tools/record_run.py'
 MOCKED = ['rclpy', 'rclpy.node', 'rclpy.parameter', 'rclpy.qos', 'cv_bridge', 'geometry_msgs', 'geometry_msgs.msg',
@@ -140,3 +141,44 @@ def test_record_now_needs_no_control(make):
     rec = make(record_now=True)
     rec.status(False)
     assert rec.run_dir is not None and len(lines(rec.run_dir) or [1]) == 1
+
+
+def test_logs_and_local_changes_are_kept_with_the_run(make, tmp_path):
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    (logs / 'lane.log').write_text('old\n' * 300_000 + 'the end\n')
+    (logs / 'other.log').write_text('not ours')
+    rec = make(logs=logs)
+    rec.changes = b'a patch'
+    rec.status(True)
+    run = rec.run_dir
+    rec.close_run('control disabled')
+    assert (run / 'changes.patch').read_bytes() == b'a patch'
+    assert [p.name for p in (run / 'logs').iterdir()] == ['lane.log']
+    text = (run / 'logs/lane.log').read_text()
+    assert text.endswith('the end\n') and len(text) == rec.module.LOG_END_BYTES
+
+
+def test_settings_of_the_recorder(make, tmp_path):
+    rec = make()
+    read, default = rec.module.read_config, rec.module.RecordConfig()
+    assert read(rec.module.SETTINGS) == default            # the file and the code say the same
+    names = yaml.safe_load(rec.module.SETTINGS.read_text())['run_recorder']['ros__parameters']
+    assert set(names) == set(vars(default))
+    changed = read(rec.module.SETTINGS, ['record_raw_fps:=0', 'max_linear:=0.2'])
+    assert changed.record_raw_fps == 0.0 and changed.record_debug_fps == 5.0
+    old = tmp_path / 'old.yaml'
+    old.write_text('lane_follower: {ros__parameters: {}}')  # a copy of settings.yaml from before this block
+    assert read(old) == default
+
+
+@pytest.mark.parametrize('fps, pictures', [(3.0, 3), (1.0, 1), (0.0, 0)])
+def test_picture_rate(make, fps, pictures):
+    rec = make()
+    rec.config = rec.module.RecordConfig(record_raw_fps=fps)
+    rec.module.cv = MagicMock()
+    rec.status(True)
+    for _ in range(10):
+        rec.clock.now += 0.1
+        rec.on_raw(MagicMock())
+    assert rec.raw_idx == pictures

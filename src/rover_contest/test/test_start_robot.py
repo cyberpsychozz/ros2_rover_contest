@@ -84,6 +84,15 @@ def test_only_bridge_settings_restart_the_base(robot):
     assert 'RESTARTING BASE' in robot('--practice').out
 
 
+def test_recorder_gets_the_same_settings(robot, tmp_path):
+    steps = robot('--race', 'record_raw_fps:=5').steps
+    line = next(x for x in steps.splitlines() if 'record_run.py' in x)
+    assert f'{tmp_path}/runs' in line and f'--settings={robot.settings}' in line and line.endswith('record_raw_fps:=5')
+    assert f'--logs={tmp_path}' in line
+    assert f'--runs {tmp_path}/runs' in next(x for x in steps.splitlines() if 'live_view.py' in x)
+    assert ':8080/runs' in robot('--practice').out
+
+
 def test_another_settings_file(robot, tmp_path):
     variant = tmp_path / 'fast.yaml'
     variant.write_text(robot.settings.read_text())

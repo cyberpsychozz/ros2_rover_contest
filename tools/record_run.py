@@ -8,13 +8,16 @@ The recorder runs all the time and watches `enabled` in /mavlink/status:
 Each run folder contains:
   - meta.json: git commit, branch, start options, parameters in use, start and end time
   - telemetry.jsonl: /lane/status, /mavlink/status, /cmd_vel (<=10 Hz), /odom (10-20 Hz), frame indices
-  - scans.jsonl: nearby base_link LiDAR points (|x| < 1.5, |y| < 1.2) from /scan (<=5 Hz)
-  - debug/*.jpg: annotated /lane_follower/debug_image frames (<=5 Hz)
-  - raw/*.jpg: raw /camera/image_raw frames (<=3 Hz)
+  - scans.jsonl: nearby base_link LiDAR points (|x| < 1.5, |y| < 1.2) from /scan
+  - debug/*.jpg: annotated /lane_follower/debug_image frames
+  - raw/*.jpg: raw /camera/image_raw frames
+  - logs/*.log: what the programs printed since they were started
+  - changes.patch: only if files on the robot differ from the commit
+How often, and the disk limits: block run_recorder in config/settings.yaml.
 `t` in both jsonl files is seconds since `started_unix` in meta.json.
 
 It only listens and is a separate process, so if it crashes the rover drives on.
-Old recordings are never deleted.
+Old recordings are never deleted. To get one: http://<robot>:8080/runs (see run_archive.py).
 """
 import argparse
 import json
@@ -24,11 +27,13 @@ import shutil
 import signal
 import subprocess
 import time
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
 import rclpy
+import yaml
 from cv_bridge import CvBridge
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
@@ -41,10 +46,30 @@ from std_msgs.msg import String
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 PARAM_NODES = ('lane_follower', 'mavlink_bridge')
-TAIL_S = 2.0            # keep recording after disable: the rover rolls on for up to 2 s
 STATUS_LOST_S = 3.0     # /mavlink/status normally comes every 0.5 s
-WARN_FREE_GB = 2.0
-MIN_FREE_GB = 0.3       # below this stop recording, so the robot's system disk never fills up
+SETTINGS = REPO_DIR / 'src/rover_contest/config/settings.yaml'
+LOG_END_BYTES = 1_000_000       # of each log only the end, so that a talkative program cannot fill the disk
+
+
+@dataclass(frozen=True)
+class RecordConfig:
+    """The values used on the robot are in config/settings.yaml, where each one is explained."""
+    record_raw_fps: float = 3.0
+    record_debug_fps: float = 5.0
+    record_scan_fps: float = 5.0
+    record_jpeg_quality: int = 80
+    record_tail_s: float = 2.0
+    record_warn_free_gb: float = 2.0
+    record_min_free_gb: float = 0.3
+
+
+def read_config(path: Path, given=()) -> RecordConfig:
+    """Block run_recorder of the settings file. given: name:=value arguments, they win over the file."""
+    content = yaml.safe_load(path.read_text(encoding='utf-8'))
+    values = dict(content.get('run_recorder', {}).get('ros__parameters', {}))
+    values.update((name, yaml.safe_load(value)) for name, _, value in (arg.partition(':=') for arg in given))
+    known = {field.name: field.type for field in fields(RecordConfig)}
+    return replace(RecordConfig(), **{name: known[name](value) for name, value in values.items() if name in known})
 
 
 def git_info(repo: Path) -> dict:
@@ -63,6 +88,15 @@ def git_info(repo: Path) -> dict:
     }
 
 
+def git_changes(repo: Path) -> bytes:
+    """What differs from the commit, as a patch."""
+    try:
+        return subprocess.run(['git', '-C', str(repo), 'diff', 'HEAD'], capture_output=True,
+                              timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return b''
+
+
 def new_run_dir(runs_dir: Path) -> Path:
     """Create run_YYYYMMDD_HHMMSS; add _2, _3... if that second is already taken."""
     base = time.strftime('run_%Y%m%d_%H%M%S')
@@ -78,12 +112,15 @@ def new_run_dir(runs_dir: Path) -> Path:
 
 class RunRecorder(Node):
     def __init__(self, runs_dir: Path, options: str = '', base_commit: str = '',
-                 record_now: bool = False) -> None:
+                 record_now: bool = False, config: RecordConfig = RecordConfig(), logs: Path | None = None) -> None:
         super().__init__('run_recorder')
         self.runs_dir = runs_dir
         self.record_now = record_now
+        self.config = config
+        self.logs = logs
         # Read git once, at start: this is the code that was started together with the recorder.
         self.info = {**git_info(REPO_DIR), 'base_commit': base_commit or None, 'options': options}
+        self.changes = git_changes(REPO_DIR) if self.info['dirty'] else b''
         self.bridge = CvBridge()
 
         self.run_dir: Path | None = None    # None = no run is open
@@ -111,7 +148,7 @@ class RunRecorder(Node):
 
         free = self.free_gb()
         self.get_logger().info(f'Ready, runs go to {runs_dir}, {free:.1f} GB free')
-        if free < WARN_FREE_GB:
+        if free < config.record_warn_free_gb:
             self.get_logger().warning(f'LOW DISK SPACE: {free:.1f} GB. Copy old runs away and delete them')
         if record_now:
             self.open_run()
@@ -126,7 +163,7 @@ class RunRecorder(Node):
 
     def open_run(self) -> None:
         free = self.free_gb()
-        if free < MIN_FREE_GB:
+        if free < self.config.record_min_free_gb:
             self.get_logger().error(f'NOT RECORDING: only {free:.2f} GB free')
             return
         try:
@@ -135,6 +172,8 @@ class RunRecorder(Node):
             self.raw_dir = run_dir / 'raw'
             self.debug_dir.mkdir()
             self.raw_dir.mkdir()
+            if self.changes:
+                (run_dir / 'changes.patch').write_bytes(self.changes)
             self.tel_f = open(run_dir / 'telemetry.jsonl', 'w', encoding='utf-8')
             self.scan_f = open(run_dir / 'scans.jsonl', 'w', encoding='utf-8')
         except OSError as exc:
@@ -169,7 +208,23 @@ class RunRecorder(Node):
         self.meta['ended_unix'] = round(time.time(), 3)
         self.meta['end_reason'] = reason
         self.write_meta(run_dir)
+        self.copy_logs(run_dir)
         self.get_logger().info(f'Closed {run_dir} ({reason})')
+
+    def copy_logs(self, run_dir: Path) -> None:
+        """The end of what lane_follower, the bridge and the others printed. start_robot.sh makes these files."""
+        if self.logs is None:
+            return
+        try:
+            (run_dir / 'logs').mkdir(exist_ok=True)
+            for name in ('lane', 'base', 'sllidar', 'record_run', 'live_view'):
+                path = self.logs / f'{name}.log'
+                if path.is_file():
+                    with open(path, 'rb') as f:
+                        f.seek(max(0, path.stat().st_size - LOG_END_BYTES))
+                        (run_dir / 'logs' / path.name).write_bytes(f.read())
+        except OSError as exc:
+            self.get_logger().error(f'Copying the logs: {exc}')
 
     def write_meta(self, run_dir: Path | None = None) -> None:
         """Write a temporary file and rename it, so meta.json is never half-written."""
@@ -247,7 +302,7 @@ class RunRecorder(Node):
         except OSError as exc:
             self.close_run(f'write failed: {exc}')
             return
-        if self.free_gb() < MIN_FREE_GB:
+        if self.free_gb() < self.config.record_min_free_gb:
             self.get_logger().error('Disk is full, recording stopped')
             self.close_run('disk full')
             return
@@ -273,10 +328,10 @@ class RunRecorder(Node):
         self.status_mono = time.monotonic()
         if not self.record_now:
             if enabled and not self.enabled:
-                self.close_run('enabled again')     # only if the last run is still in its 2 s tail
+                self.close_run('enabled again')     # only if the last run is still in its tail
                 self.open_run()
             elif self.enabled and not enabled:
-                self.close_at = time.monotonic() + TAIL_S
+                self.close_at = time.monotonic() + self.config.record_tail_s
         self.enabled = enabled
         self._write_tel('/mavlink/status', data)
 
@@ -309,7 +364,7 @@ class RunRecorder(Node):
 
     def on_debug(self, msg: Image) -> None:
         now = time.monotonic()
-        if self.run_dir is None or now - self.last_dbg < 0.20:
+        if self.run_dir is None or (now - self.last_dbg) * self.config.record_debug_fps < 1.0:
             return
         self.last_dbg = now
         try:
@@ -317,13 +372,13 @@ class RunRecorder(Node):
         except Exception:
             return
         fname = f'{self.dbg_idx:05d}.jpg'
-        cv.imwrite(str(self.debug_dir / fname), img, [int(cv.IMWRITE_JPEG_QUALITY), 80])
+        cv.imwrite(str(self.debug_dir / fname), img, [int(cv.IMWRITE_JPEG_QUALITY), self.config.record_jpeg_quality])
         self._write_tel('/lane_follower/debug_image', {'file': f'debug/{fname}'})
         self.dbg_idx += 1
 
     def on_raw(self, msg: Image) -> None:
         now = time.monotonic()
-        if self.run_dir is None or now - self.last_raw < 0.333:
+        if self.run_dir is None or (now - self.last_raw) * self.config.record_raw_fps < 1.0:
             return
         self.last_raw = now
         try:
@@ -331,13 +386,13 @@ class RunRecorder(Node):
         except Exception:
             return
         fname = f'{self.raw_idx:05d}.jpg'
-        cv.imwrite(str(self.raw_dir / fname), img, [int(cv.IMWRITE_JPEG_QUALITY), 80])
+        cv.imwrite(str(self.raw_dir / fname), img, [int(cv.IMWRITE_JPEG_QUALITY), self.config.record_jpeg_quality])
         self._write_tel('/camera/image_raw', {'file': f'raw/{fname}'})
         self.raw_idx += 1
 
     def on_scan(self, msg: LaserScan) -> None:
         now = time.monotonic()
-        if self.run_dir is None or now - self.last_scan < 0.20:
+        if self.run_dir is None or (now - self.last_scan) * self.config.record_scan_fps < 1.0:
             return
         if not msg.ranges or msg.angle_increment <= 0:
             return
@@ -360,11 +415,14 @@ def main() -> None:
     parser.add_argument('--base-commit', default='', help='Commit the bridge was started from')
     parser.add_argument('--now', action='store_true',
                         help='One recording from now until Ctrl-C, e.g. while pushing the rover by hand')
-    args, ros_args = parser.parse_known_args()
+    parser.add_argument('--settings', type=Path, default=SETTINGS, help='Block run_recorder of this file is used')
+    parser.add_argument('--logs', type=Path, help='Folder with the logs of start_robot.sh, copied into each run')
+    args, others = parser.parse_known_args()
+    given = [arg for arg in others if ':=' in arg]      # name:=value, as for start_robot.sh
 
-    rclpy.init(args=ros_args)
+    rclpy.init(args=[arg for arg in others if arg not in given])
     node = RunRecorder(Path(args.runs_dir).expanduser().resolve(), args.options,
-                       args.base_commit, args.now)
+                       args.base_commit, args.now, read_config(args.settings, given), args.logs)
 
     def _stop(_signum, _frame) -> None:
         raise KeyboardInterrupt()

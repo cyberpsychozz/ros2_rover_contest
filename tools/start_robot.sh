@@ -14,7 +14,7 @@ LOG_DIR="${ROVER_LOG_DIR:-/tmp}"      # tests replace this
 BASE_ID_FILE="$LOG_DIR/rover_base.id" # what the running base was started from
 
 # Patterns for pgrep -f. They match running programs, not an editor with the file open.
-DRIVER_PROCESSES='ros2 launch .*(checkpoints|lane)\.launch\.py|lib/rover_contest/lane_follower|python3 .*tools/(live_view|record_run)\.py'
+DRIVER_PROCESSES='ros2 launch .*(checkpoints|lane)\.launch\.py|lib/rover_contest/lane_follower|python3 .*tools/(live_view|record_run|run_archive)\.py'
 BASE_PROCESSES='ros2 launch .*(base|sllidar_c1_launch)(\.launch)?\.py|lib/rover_contest/mavlink_bridge|v4l2_camera_node|sllidar_node'
 
 usage() {
@@ -189,11 +189,12 @@ if $CHECKPOINTS; then
 else
   start "$LOG_DIR/lane.log" ros2 launch rover_contest lane.launch.py "${DRIVE_ARGS[@]}"
 fi
-start "$LOG_DIR/live_view.log" python3 "$REPO_DIR/tools/live_view.py" --port 8080
+start "$LOG_DIR/live_view.log" python3 "$REPO_DIR/tools/live_view.py" --port 8080 --runs "$HOME/runs"
 if $RECORD; then
   # nice: when the processor is busy, driving goes first.
   start "$LOG_DIR/record_run.log" nice -n 10 python3 "$REPO_DIR/tools/record_run.py" "$HOME/runs" \
-    --options="${OPTIONS% }" --base-commit="$(tail -n1 "$BASE_ID_FILE")"
+    --options="${OPTIONS% }" --base-commit="$(tail -n1 "$BASE_ID_FILE")" \
+    --settings="$SETTINGS" --logs="$LOG_DIR" "${LAUNCH_ARGS[@]}"
 fi
 
 step "Waiting for lidar, camera and Pixhawk"
@@ -218,6 +219,7 @@ echo "Commit    : $(git -C "$REPO_DIR" log -1 --format='%h %s')"
 echo "Motors    : OFF. To drive: tools/start_robot.sh --go $MODE"
 if $RECORD; then
   echo "Recording : every attempt goes to its own folder in ~/runs"
+  echo "Download  : http://$(hostname -I | awk '{print $1}'):8080/runs   (one zip per attempt)"
 fi
 echo "Disk free : $(df -h "$HOME" | awk 'NR==2 {print $4}')"
 echo "Live view : http://$(hostname -I | awk '{print $1}'):8080"

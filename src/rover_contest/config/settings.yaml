@@ -40,6 +40,18 @@ mavlink_bridge:
     serial_port: /dev/ttyS3
     baudrate: 57600
 
+# --- Recording of every run (tools/record_run.py) ----------------------------------------------
+# About 0.4 MB per second, 45 MB for one lap. Pictures take nearly all of it.
+run_recorder:
+  ros__parameters:
+    record_raw_fps: 3.0           # camera pictures per second, 0 = none; needed to try new code on a recording
+    record_debug_fps: 5.0         # pictures with the detected lines drawn in, per second, 0 = none
+    record_scan_fps: 5.0          # lidar scans per second, 0 = none
+    record_jpeg_quality: 80       # 1..100
+    record_tail_s: 2.0            # go on recording after control is switched off: the robot still rolls
+    record_warn_free_gb: 2.0      # less free disk: warn at the start
+    record_min_free_gb: 0.3       # less free disk: do not record, so the robot's disk never fills up
+
 lane_follower:
   ros__parameters:
     # --- Speed and steering ------------------------------------------------------------------
