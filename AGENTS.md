@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Руководство для разработчиков и ИИ-агентов, работающих параллельно над `ros2_rover_contest`.
+Guide for developers and AI agents working in parallel on `ros2_rover_contest`.
 
-## 1. Назначение и архитектура
+## 1. Purpose and architecture
 
-Репозиторий разделён на два независимых контура. Меняя один, не ломайте другой:
+The repository is split into two independent stacks. When changing one, don't break the other:
 
-- **Симулятор Gazebo (`use_sim_time:=true`)** — должен оставаться работоспособным с дефолтными параметрами:
+- **Gazebo simulator (`use_sim_time:=true`)** — must keep working with default parameters:
   - `src/rover_contest/launch/race.launch.py`, `launch/simulation.launch.py`
   - `src/rover_contest/rover_contest/race_node.py`
   - `src/rover_contest/rover_contest/mission.py`
@@ -14,70 +14,70 @@
   - `src/rover_contest/rover_contest/perception.py`
   - `src/rover_contest/config/track.yaml`
   - `tools/trial.py`, `tools/trial.sh`, `tools/sim-env.bash`, `tools/fetch-simulator.sh`
-- **Реальный робот (`Orange Pi` + `Pixhawk` + `USB-камера` + `SLLIDAR C1`)**:
-  - `src/rover_contest/launch/lane.launch.py` — ведение по полосе (камера + лидар + MAVLink-мост)
-  - `src/rover_contest/launch/checkpoints.launch.py` — `lane.launch.py` с включённым сценарием чекпоинтов (`checkpoints: true`, `config/checkpoints.yaml`)
-  - `src/rover_contest/launch/real.launch.py` — запуск `race_node` на реальном роботе (`allow_real_time: true`)
-  - `src/rover_contest/rover_contest/mavlink_bridge.py` — собственный мост MAVLink v2 ↔ ROS 2 без внешних зависимостей
-  - `src/rover_contest/rover_contest/lane_follower.py` — детектор лент, PID, стоп в жёлтой зоне, объезд блоков, опциональный запуск `CheckpointCourse`
-  - `src/rover_contest/rover_contest/checkpoint_course.py` — автомат чекпоинтов (зелёный светофор → 3 блока → синяя парковка → шлагбаум → финиш)
-  - `src/rover_contest/rover_contest/traffic_light.py` — поиск зелёной лампы на кадре для старта `CheckpointCourse`
-  - `src/rover_contest/config/checkpoints.yaml` — расстояния и геометрия чекпоинтов, пороги светофора
-  - `lane_thresholds.yaml` — откалиброванные пороги детектора под реальную трассу
-  - `tools/tune_lane.py`, `tools/auto_tune_lane.py`, `tools/live_view.py`, `tools/save_frames.py` — настройка порогов, просмотр камеры/лидара и сохранение кадров
-  - `datasets/hand_walk/` — записанный полный круг по реальной трассе (`hand_walk.mp4`, `hand_walk.tgz`)
+- **Real robot (`Orange Pi` + `Pixhawk` + `USB camera` + `SLLIDAR C1`)**:
+  - `src/rover_contest/launch/lane.launch.py` — lane following (camera + lidar + MAVLink bridge)
+  - `src/rover_contest/launch/checkpoints.launch.py` — `lane.launch.py` with the checkpoint scenario enabled (`checkpoints: true`, `config/checkpoints.yaml`)
+  - `src/rover_contest/launch/real.launch.py` — runs `race_node` on the real robot (`allow_real_time: true`)
+  - `src/rover_contest/rover_contest/mavlink_bridge.py` — our own MAVLink v2 ↔ ROS 2 bridge with no external dependencies
+  - `src/rover_contest/rover_contest/lane_follower.py` — tape detector, PID, stop in the yellow zone, block avoidance, optional `CheckpointCourse` launch
+  - `src/rover_contest/rover_contest/checkpoint_course.py` — checkpoint state machine (green traffic light → 3 blocks → blue parking → barrier → finish)
+  - `src/rover_contest/rover_contest/traffic_light.py` — finds the green lamp in the frame to start `CheckpointCourse`
+  - `src/rover_contest/config/checkpoints.yaml` — checkpoint distances and geometry, traffic light thresholds
+  - `lane_thresholds.yaml` — detector thresholds calibrated for the real track
+  - `tools/tune_lane.py`, `tools/auto_tune_lane.py`, `tools/live_view.py`, `tools/save_frames.py` — threshold tuning, camera/lidar viewing, and frame saving
+  - `datasets/hand_walk/` — a recorded full lap of the real track (`hand_walk.mp4`, `hand_walk.tgz`)
 
-Подробная документация: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simulation.md`, `docs/architecture.md`, `docs/results.md`.
+Detailed documentation: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simulation.md`, `docs/architecture.md`, `docs/results.md`.
 
-## 2. Правила параллельной работы и Git
+## 2. Parallel work and Git rules
 
-- **Перед началом любой задачи** синхронизируйтесь и проверьте свежие коммиты коллег:
+- **Before starting any task**, sync and check for recent commits from teammates:
   ```bash
   git fetch --all --prune
   git status --short
   git log --all --oneline --decorate -n 15
   ```
-- **Ветки**:
-  - рабочая ветка для реального робота — `real-robot-support`;
-  - в `main` напрямую без согласования не пушить;
-  - крупные или экспериментальные задачи делайте в отдельной ветке.
-- **Перед `git push`** выполните `git pull --rebase origin real-robot-support` (или `merge`, если требуется) и перепроверьте тесты.
-- **Общие файлы с высоким риском конфликтов**:
+- **Branches**:
+  - the working branch for the real robot is `real-robot-support`;
+  - do not push directly to `main` without agreeing on it first;
+  - do large or experimental tasks in a separate branch.
+- **Before `git push`**, run `git pull --rebase origin real-robot-support` (or `merge` if needed) and re-run the tests.
+- **Shared files with a high risk of conflicts**:
   - `src/rover_contest/rover_contest/lane_follower.py`
   - `src/rover_contest/launch/lane.launch.py`
   - `lane_thresholds.yaml`
   - `docs/real-robot.md`
-  Не перезаписывайте их целиком и не откатывайте чужие правки — делайте точечные изменения и согласуйте интерфейс параметров/топиков.
-- **Изоляция новых фич**: новые этапы и режимы выносите в отдельные модули с флагом включения и безопасными значениями по умолчанию (по образцу `checkpoint_course.py` и `checkpoints: true` в `checkpoints.launch.py`), чтобы базовые `lane.launch.py` и `race.launch.py` продолжали работать как раньше.
-- **Коммиты**: не коммитьте артефакты сборки и кэш (`build/`, `install/`, `log/`, `runs/`, `__pycache__/`, `.pytest_cache/`) и временные файлы.
+  Do not overwrite them wholesale or revert other people's changes — make targeted edits and coordinate the parameter/topic interface.
+- **Isolating new features**: put new stages and modes in separate modules with an enable flag and safe defaults (following the pattern of `checkpoint_course.py` and `checkpoints: true` in `checkpoints.launch.py`), so that the base `lane.launch.py` and `race.launch.py` keep working as before.
+- **Commits**: do not commit build artifacts and caches (`build/`, `install/`, `log/`, `runs/`, `__pycache__/`, `.pytest_cache/`) or temporary files.
 
-## 3. Инварианты железа и безопасности (`Orange Pi` + `Pixhawk`)
+## 3. Hardware and safety invariants (`Orange Pi` + `Pixhawk`)
 
 - **Pixhawk**:
-  - не перепрошивайте Pixhawk и не меняйте его параметры без явного запроса пользователя;
-  - транспорт — MAVLink v2 по UART `/dev/ttyS3 @ 57600`;
-  - управление в режиме `Guided` (`15`) работает через `SET_ATTITUDE_TARGET` (`msgid=82`, `type_mask=0x83`: `body_yaw_rate` и `thrust`), а `SET_POSITION_TARGET_LOCAL_NED` игнорируется;
-  - `mavlink_bridge` ждёт постоянную публикацию `/cmd_vel` (включая `(0.0, 0.0)` при удержании/остановке, `stop_on_zero=False`, `cmd_timeout_s=0.50` со сбросом в `Hold=4` при потере команд).
-- **Безопасность приводов**:
-  - никогда не включайте `/robocar/enable_control {data: true}` без явного подтверждения пользователя;
-  - проверка готовности: `/robocar/set_guided` → `/robocar/check_ready`;
-  - быстрая остановка: `/robocar/set_hold` (или `/robocar/enable_control {data: false}`).
-- **Лидар (`SLLIDAR C1`, `/dev/ttyS0 @ 460800`, `frame_id:=laser_frame`)**:
-  - установлен в задней части шасси (`x = -0.130 м` в `base_link`, ~`0.23 м` до переднего бампера);
-  - для реального робота используйте `is_stop_blocked()` в `lane_follower.py` (сейчас `stop_dist_m=0.24`, `stop_half_width_m=0.125`), а не симуляторный `perception.blocked()` (его запас слишком мал для реального выбега и задержек).
-- **Одометрия `/odom` из Pixhawk**:
-  - на текущей сборке нет GPS и отключены колёсные энкодеры (`WRC_ENABLE=0`), поэтому `LOCAL_POSITION_NED` заметно дрейфует по позиции и курсу даже в покое;
-  - при работе с `checkpoint_course.py` и `config/checkpoints.yaml` учитывайте этот дрейф и всегда сверяйте интервалы поиска и дистанции на реальной трассе (не полагайтесь на `/odom` для слепого ведения по полосе).
-- **Камера и трасса**:
-  - разрешение `640×480` (`v4l2_camera_node` на `/dev/video0`); модель ширины полосы `width(y) = 7.131 * (y - 245.4)` подогнана по `hand_walk` — при смене угла/высоты камеры её нужно пересчитать (`tools/auto_tune_lane.py`);
-  - на реальной трассе есть бирюзово-зелёная зона разгона/торможения, горизонтальные жёлтые полосы торможения, коричневые неровности (попадающие в жёлтую маску) и сильные блики от потолочных ламп;
-  - однократная остановка в жёлтой зоне (`detect_brake_zone`) должна быть привязана к `enabled == True` из `/mavlink/status`, а при ожидании светофора — к выходу из `wait_green`, чтобы не расходоваться до старта.
+  - do not reflash the Pixhawk or change its parameters without an explicit request from the user;
+  - transport is MAVLink v2 over UART `/dev/ttyS3 @ 57600`;
+  - control in `Guided` mode (`15`) works through `SET_ATTITUDE_TARGET` (`msgid=82`, `type_mask=0x83`: `body_yaw_rate` and `thrust`), while `SET_POSITION_TARGET_LOCAL_NED` is ignored;
+  - `mavlink_bridge` expects `/cmd_vel` to be published continuously (including `(0.0, 0.0)` when holding/stopped, `stop_on_zero=False`, `cmd_timeout_s=0.50` with a fallback to `Hold=4` when commands are lost).
+- **Actuator safety**:
+  - never enable `/robocar/enable_control {data: true}` without explicit confirmation from the user;
+  - readiness check: `/robocar/set_guided` → `/robocar/check_ready`;
+  - quick stop: `/robocar/set_hold` (or `/robocar/enable_control {data: false}`).
+- **Lidar (`SLLIDAR C1`, `/dev/ttyS0 @ 460800`, `frame_id:=laser_frame`)**:
+  - mounted at the rear of the chassis (`x = -0.130 m` in `base_link`, ~`0.23 m` to the front bumper);
+  - for the real robot, use `is_stop_blocked()` in `lane_follower.py` (currently `stop_dist_m=0.24`, `stop_half_width_m=0.125`), not the simulator's `perception.blocked()` (its margin is too small for the real stopping distance and latency).
+- **`/odom` odometry from the Pixhawk**:
+  - the current build has no GPS and the wheel encoders are disabled (`WRC_ENABLE=0`), so `LOCAL_POSITION_NED` drifts noticeably in position and heading even at rest;
+  - when working with `checkpoint_course.py` and `config/checkpoints.yaml`, account for this drift and always verify search intervals and distances on the real track (do not rely on `/odom` for blind lane following).
+- **Camera and track**:
+  - resolution is `640×480` (`v4l2_camera_node` on `/dev/video0`); the lane width model `width(y) = 7.131 * (y - 245.4)` was fitted on `hand_walk` — if the camera angle/height changes, it must be recomputed (`tools/auto_tune_lane.py`);
+  - the real track has a turquoise-green acceleration/braking zone, horizontal yellow braking stripes, brown bumps (which fall into the yellow mask), and strong glare from the ceiling lights;
+  - the one-time stop in the yellow zone (`detect_brake_zone`) must be tied to `enabled == True` from `/mavlink/status`, and when waiting for the traffic light, to leaving `wait_green`, so that it isn't used up before the start.
 
-## 4. Проверки перед коммитом
+## 4. Checks before committing
 
-Все команды запускаются из корня `ros2_rover_contest`. **Сохраняйте существующий `PYTHONPATH`** при запуске `pytest` (иначе ROS-пакеты вроде `geometry_msgs` не найдутся).
+Run all commands from the root of `ros2_rover_contest`. **Keep the existing `PYTHONPATH`** when running `pytest` (otherwise ROS packages such as `geometry_msgs` won't be found).
 
-- Локально (например, ROS 2 Jazzy):
+- Locally (e.g. ROS 2 Jazzy):
   ```bash
   source /opt/ros/jazzy/setup.bash
   python3 -m py_compile \
@@ -86,17 +86,17 @@
     tools/tune_lane.py tools/auto_tune_lane.py tools/live_view.py
   PYTHONPATH="src/rover_contest:$PYTHONPATH" pytest -v src/rover_contest/test
   ```
-- На роботе (ROS 2 Lyrical, `ROS_DOMAIN_ID=23`):
+- On the robot (ROS 2 Lyrical, `ROS_DOMAIN_ID=23`):
   ```bash
   source /opt/ros/lyrical/setup.bash
   export ROS_DOMAIN_ID=23
   colcon build --symlink-install --cmake-args -DBUILD_TESTING=OFF
   PYTHONPATH="src/rover_contest:$PYTHONPATH" pytest -v src/rover_contest/test
   ```
-- Если меняете `LaneDetector`, пороги или `lane_thresholds.yaml`, обязательно проверьте результат офлайн на `datasets/hand_walk/` (из `hand_walk.tgz` / `hand_walk.mp4`).
+- If you change `LaneDetector`, the thresholds, or `lane_thresholds.yaml`, always check the result offline on `datasets/hand_walk/` (from `hand_walk.tgz` / `hand_walk.mp4`).
 
-## 5. Работа с роботом (`ssh Orange`)
+## 5. Working with the robot (`ssh Orange`)
 
-- Не подключайтесь к `Orange`, если пользователь не просил или явно указал, что робот сейчас недоступен/далеко.
-- Для фонового запуска процессов по SSH используйте `setsid -f ... >/tmp/<name>.log 2>&1 </dev/null`, чтобы сессия не зависала.
-- Избегайте `pkill -f` с паттерном, который встречается в самой строке SSH-команды (иначе `pkill` убьёт собственную `bash -c`-сессию). Используйте `killall -9 <exec>` или отбор PID через `ps ... | awk ...`.
+- Do not connect to `Orange` if the user hasn't asked you to, or has explicitly said that the robot is currently unavailable/far away.
+- To run processes in the background over SSH, use `setsid -f ... >/tmp/<name>.log 2>&1 </dev/null` so the session doesn't hang.
+- Avoid `pkill -f` with a pattern that appears in the SSH command line itself (otherwise `pkill` will kill its own `bash -c` session). Use `killall -9 <exec>` or select PIDs via `ps ... | awk ...`.
