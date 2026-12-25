@@ -229,8 +229,13 @@ def something_ahead(scan, distance=BlockConfig.block_see_m):
 
 def drives_into(scan, v, w, distance, margin=0.01):
     """Would the robot touch a lidar point within this distance, going on with this turn?"""
+    return free_way(scan, v, w, distance, margin) is not None
+
+
+def free_way(scan, v, w, distance, margin=0.01):
+    """How far the robot can go on with this turn until it touches a lidar point. None: the whole distance."""
     if not len(scan) or v == 0.0:
-        return False
+        return None
     for way in np.arange(0.02, distance + 0.01, 0.03) * (1 if v > 0 else -1):
         turn = w / v * way
         x = way if abs(turn) < 1e-3 else way * sin(turn) / turn
@@ -239,8 +244,8 @@ def drives_into(scan, v, w, distance, margin=0.01):
         fx, fy = px * cos(turn) + py * sin(turn), -px * sin(turn) + py * cos(turn)
         inside = (fx > REAR_M - margin) & (fx < FRONT_M + margin) & (np.abs(fy) < HALF_WIDTH_M + margin)
         if np.count_nonzero(inside) >= 2:
-            return True
-    return False
+            return abs(float(way))
+    return None
 
 
 @dataclass(eq=False)

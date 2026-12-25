@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+from rover_contest import lane_follower
 from rover_contest.lane_follower import LaneDetector, RoadScanner
 
 from track_sim import YELLOW, World, drive_lap, motors, picture, place
@@ -30,3 +31,30 @@ def test_zigzag_without_touching_a_line(seed, rover):
     notes, lap = drive_lap(World(), seconds=40, seed=seed, start=(1.30, -1.74, 0.0), stage='blocks',
                            rover=motors.ROVERS[rover], until=lambda lap: lap.pose[1] > 1.2 and lap.pose[0] < 0.55)
     assert notes['line'] == [] and lap.pose[0] < 0.6
+
+
+def drive_gate(monkeypatch, blind=(), **world):
+    """From the parking straight through the gate to the finish. blind: what the camera does not find."""
+    for name in blind:
+        monkeypatch.setattr(lane_follower, name, lambda *args: None)
+    return drive_lap(World(**world), {'checkpoints': True, 'start_stage': 'gate_approach'}, seconds=60,
+                     start=(-0.5, 0.04, 0.0))[0]
+
+
+@pytest.mark.parametrize('blind, world', [
+    ((), {}), ((), {'gate': 'open'}), (('find_stop_line',), {}), (('find_flag',), {'flag': False}),
+    (('find_finish',), {}), (('find_stop_line', 'find_flag'), {})])
+def test_gate_and_finish(monkeypatch, blind, world):
+    notes = drive_gate(monkeypatch, blind, **world)
+    assert notes['hit'] == [] and notes['line'] == []
+    assert notes['passed_gate'] and notes['stopped_after_finish'] and 0.1 < notes['stop_after_m'] < 1.6
+    if world.get('gate') != 'open' and len(blind) < 2:
+        assert 0.05 < notes['gate_stop_m'] <= 0.40
+
+
+def test_lap_goes_on_after_a_missed_parking():
+    notes, _ = drive_lap(World(), {'parking_search_limit_m': 2.01}, seconds=120)
+    assert notes['line'] == [] and notes['hit'] == [] and notes['blocks'] == 3
+    assert [stage for _, stage in notes['stages']] == [
+        'start_and_brake', 'blocks', 'seek_parking', 'gate_approach', 'gate_wait', 'finish', 'done']
+    assert notes['passed_gate'] and notes['stopped_after_finish']

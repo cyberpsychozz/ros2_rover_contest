@@ -1,108 +1,139 @@
-from math import pi
-
 import numpy as np
+import pytest
 
-from rover_contest.checkpoint_course import CheckpointConfig, CheckpointCourse
+from rover_contest.checkpoint_course import PRACTICE_STAGES, CheckpointConfig, CheckpointCourse
 
 
 EMPTY = np.empty((0, 2))
 
 
-def test_three_distinct_passes_and_full_checkpoint_sequence():
-    cfg = CheckpointConfig(
-        parking_search_start_m=0.25, parking_search_limit_m=0.7,
-        gate_search_start_m=0.25, gate_search_limit_m=0.7, finish_distance_m=0.3,
-    )
-    course = CheckpointCourse(cfg, wait_for_green=False)
-    time, blocks = 0.0, 0
+class Lap:
+    """Feeds a course with one step every 0.1 s."""
 
-    def tick(x, y=0.0, yaw=0.0, *, scan=EMPTY, blue=0.0, brake=True, clear=False, stamp=None):
-        nonlocal time
-        time += 0.1
-        stamp = time if stamp is None else stamp
-        return course.step(time, (x, y, yaw), 0.0, 0.0, scan, stamp, stamp, blue, brake, clear,
-                           blocks_passed=blocks)
+    def __init__(self, **config):
+        self.course = CheckpointCourse(CheckpointConfig(**config), wait_for_green=False)
+        self.time = self.x = 0.0
 
-    tick(0.0, brake=False)
-    assert course.state == 'start_and_brake'
-    tick(0.0)
-    assert course.state == 'blocks'
-    for passed, x in enumerate((0.42, 0.93, 1.43), start=1):
-        assert course.state == 'blocks'
-        blocks = passed          # BlockPilot reports one more block behind us
-        tick(x)
-        assert course.blocks_passed == passed
+    def drive(self, metres=0.0, seconds=0.1, **seen):
+        steps = max(1, int(round(max(metres / 0.05, seconds / 0.1))))
+        for _ in range(steps):
+            self.time += 0.1
+            self.x += metres / steps
+            command = self.course.step(self.time, (self.x, 0.0, 0.0), 0.0, 0.0, EMPTY, self.time, self.time, 0.0,
+                                       **{'brake_done': True, **seen})
+        return command
 
-    assert course.state == 'seek_parking'
-    tick(1.58, blue=0.8)
-    tick(1.70, blue=0.8)
-    tick(1.70, blue=0.8)
-    assert course.state == 'seek_parking'
-    assert tick(1.70, blue=0.8) == (0.0, 0.0)
-    assert course.state == 'parking_inspect'
-
-    occupied_x = cfg.parking_first_bay_m + cfg.parking_bay_spacing_m
-    occupied_bay = np.array([[occupied_x + d, cfg.parking_occupied_lateral_m]
-                             for d in (-0.06, -0.02, 0.02, 0.06)])
-    for _ in range(4):
-        tick(1.70, scan=EMPTY)
-    assert course.state == 'parking_inspect'
-    for _ in range(3):
-        tick(1.70, scan=occupied_bay)
-    assert course.bay == 0
-    bay_x = 1.70 + cfg.parking_first_bay_m
-    for x in np.linspace(1.70, bay_x, 8)[1:]:
-        tick(x)
-    assert course.state == 'parking_turn_in'
-    tick(bay_x, yaw=pi / 2)
-    assert tick(bay_x, yaw=pi / 2)[0] > 0
-    for y in np.linspace(0, cfg.parking_depth_m, 6)[1:]:
-        tick(bay_x, y, pi / 2)
-    assert course.state == 'parking_hold'
-    time += 2.2
-    tick(bay_x, cfg.parking_depth_m, pi / 2)
-    assert tick(bay_x, cfg.parking_depth_m, pi / 2)[0] < 0
-    for y in np.linspace(cfg.parking_depth_m, 0, 6)[1:]:
-        tick(bay_x, y, pi / 2)
-    tick(bay_x)
-    assert course.state == 'gate_approach'
-
-    tick(bay_x + 0.15)
-    gate_x = bay_x + 0.30
-    gate = np.array([[0.25, -0.10], [0.25, 0.0], [0.25, 0.1]])
-    for _ in range(3):
-        assert tick(gate_x, scan=gate) == (0.0, 0.0)
-    assert course.state == 'gate_wait'
-    for _ in range(6):
-        assert tick(gate_x) == (0.0, 0.0)
-    assert course.state == 'gate_wait'
-    for _ in range(6):
-        tick(gate_x, clear=True, stamp=0.0)
-    assert course.state == 'gate_wait'
-    for _ in range(5):
-        tick(gate_x, clear=True)
-    assert course.state == 'finish'
-    for x in (gate_x + 0.15, gate_x + 0.31):
-        terminal_cmd = tick(x)
-    assert terminal_cmd == (0.0, 0.0)
-    assert course.state == 'done'
-    assert tick(gate_x + 0.31) == (0.0, 0.0)
+    @property
+    def state(self):
+        return self.course.state
 
 
-def test_closed_gate_timeout_latches_stop():
-    course = CheckpointCourse(CheckpointConfig(gate_wait_timeout_s=1.0))
-    course.change('gate_wait', 0.0)
-    scan = np.array([[0.25, -0.02], [0.25, 0.02]])
-    assert course.step(1.1, (0, 0, 0), 0, 0, scan, 1, 1, 0, True, True) == (0.0, 0.0)
-    assert course.fault == 'gate_open_unconfirmed'
-    assert course.step(2.0, (0, 0, 0), 0, 0, EMPTY, 2, 2, 0, True, True) == (0.0, 0.0)
+def test_every_station_in_order():
+    lap = Lap()
+    lap.drive(brake_done=False)
+    assert lap.state == 'start_and_brake'
+    lap.drive()
+    assert lap.state == 'blocks'
+    for passed in (1, 2):
+        lap.drive(0.5, blocks_passed=passed)
+        assert lap.state == 'blocks' and lap.course.blocks_passed == passed
+    lap.drive(blocks_passed=3)
+    assert lap.state == 'seek_parking'
+    lap.course.change('gate_approach', lap.time)       # parked; tested on its own
+    lap.drive(5.0, gate='looking')
+    lap.drive(gate='approach')
+    assert lap.state == 'gate_approach'
+    lap.drive(gate='holding')
+    assert lap.state == 'gate_wait'
+    lap.drive(seconds=200, gate='holding')             # a closed arm: wait for as long as it takes
+    assert lap.state == 'gate_wait'
+    assert lap.drive(gate='done') is None
+    assert lap.state == 'finish'
+    assert lap.drive(2.0) is None
+    assert lap.drive(finished=True) == (0.0, 0.0)
+    assert lap.state == 'done' and lap.course.missed == []
+    assert lap.drive(1.0) == (0.0, 0.0)
+
+
+def test_nothing_seen_at_all_still_reaches_the_end():
+    """Every station is missed. The robot must keep following the lane until the finish is behind it."""
+    lap = Lap()
+    stages = []
+    while lap.state != 'done':
+        command = lap.drive(0.05, brake_done=False)
+        stages += [lap.state] if lap.state not in stages[-1:] else []
+        assert command is None or lap.state == 'done'
+        assert lap.x < 40
+    assert stages == ['start_and_brake', 'blocks', 'seek_parking', 'gate_approach', 'finish', 'done']
+    assert lap.course.missed == ['brake_zone', 'blocks', 'parking', 'gate', 'finish_squares']
+
+
+def test_gate_is_handled_although_the_parking_failed():
+    lap = Lap(parking_search_limit_m=8.0)              # the bays were never recognised
+    lap.drive(blocks_passed=3)
+    lap.drive(0.1, blocks_passed=3)
+    assert lap.state == 'seek_parking' and not lap.course.watch_gate
+    lap.drive(4.5)
+    assert lap.course.watch_gate                       # far enough from the blocks: the gate may come
+    lap.drive(gate='approach')
+    assert lap.state == 'gate_approach' and lap.course.missed == ['parking']
+    lap.drive(gate='holding')
+    lap.drive(gate='done')
+    assert lap.state == 'finish'
+
+
+def test_parking_that_takes_too_long_is_given_up():
+    lap = Lap(parking_timeout_s=5.0)
+    lap.drive()
+    lap.course.parking_pose, lap.course.parking_since = np.zeros(3), lap.time
+    lap.course.change('parking_inspect', lap.time)
+    lap.drive(seconds=4.0)
+    assert lap.state == 'parking_inspect'
+    assert lap.drive(seconds=2.0) is None              # drive on along the lane
+    assert lap.state == 'gate_approach' and lap.course.missed == ['parking']
+
+
+def test_gate_is_not_skipped_while_the_robot_is_stopping_there():
+    lap = Lap()
+    lap.drive(blocks_passed=3)
+    lap.drive(blocks_passed=3)
+    lap.course.change('gate_approach', lap.time)
+    lap.drive(9.5, gate='approach')
+    assert lap.state == 'gate_approach'
+    lap.drive()
+    assert lap.state == 'finish' and lap.course.missed == ['gate']
+
+
+def test_obstacles_are_only_driven_round_near_the_blocks():
+    lap = Lap()
+    assert lap.course.allow_avoidance
+    lap.drive(blocks_passed=3)
+    lap.drive(0.5, blocks_passed=3)
+    assert lap.state == 'seek_parking' and lap.course.allow_avoidance   # still beside the last block
+    lap.drive(1.0)
+    assert not lap.course.allow_avoidance
+    for state in ('gate_approach', 'gate_wait', 'finish'):
+        lap.course.change(state, lap.time)
+        assert not lap.course.allow_avoidance
+
+
+@pytest.mark.parametrize('stage', PRACTICE_STAGES)
+def test_practice_can_begin_at_any_station(stage):
+    course = CheckpointCourse(CheckpointConfig(start_stage=stage))
+    assert course.state == 'wait_green'
+    course.go()
+    course.step(0.0, (0, 0, 0), 0, 0, EMPTY, 0, 0, 0, True)
+    assert course.state == stage
+    assert course.watch_gate == (stage in ('seek_parking', 'gate_approach'))
+    with pytest.raises(ValueError):
+        CheckpointConfig(start_stage='gate')
 
 
 def test_distance_is_measured_from_start_not_boot():
     course = CheckpointCourse(CheckpointConfig(), wait_for_green=False)
 
     def tick(now, x, y=0.0):
-        course.step(now, (x, y, 0.0), 0.0, 0.0, EMPTY, now, now, 0.0, False, False)
+        course.step(now, (x, y, 0.0), 0.0, 0.0, EMPTY, now, now, 0.0, False)
 
     # Odometry may read anything by the time the rover is placed on the line.
     tick(1.0, 5.0, -3.0)
@@ -130,7 +161,7 @@ class Waiting:
     def tick(self, green=False, x=0.0, y=0.0, yaw=0.0, brake=False):
         self.time += 0.05
         return self.course.step(self.time, (x, y, yaw), 0.0, 0.0, EMPTY, self.time, self.frame,
-                                0.0, brake, False, green)
+                                0.0, brake, green)
 
     def look(self, green=False, **kwargs):
         self.frame += 1
@@ -221,7 +252,7 @@ def test_odometry_jump_does_not_count_as_distance():
     course = CheckpointCourse(CheckpointConfig(), wait_for_green=False)
 
     def tick(stamp, x):
-        return course.step(stamp * 0.1, (x, 0.0, 0.0), 0.0, 0.0, EMPTY, stamp, stamp, 0.0, True, False)
+        return course.step(stamp * 0.1, (x, 0.0, 0.0), 0.0, 0.0, EMPTY, stamp, stamp, 0.0, True)
 
     tick(0, 0.0)
     assert tick(1, 2.0) is None

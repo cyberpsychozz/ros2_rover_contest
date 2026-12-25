@@ -64,6 +64,7 @@ WHEELS = np.array([(x, y) for x in (-0.03, 0.0, 0.03) for y in (0.085, 0.11, -0.
 OUTLINE = np.array([(x, y) for x in np.linspace(REAR, FRONT, 40) for y in (-HALF_WIDTH, HALF_WIDTH)]
                    + [(x, y) for x in (REAR, FRONT) for y in np.linspace(-HALF_WIDTH, HALF_WIDTH, 30)])
 ORANGE, GREEN, WOOD, CARD = (40, 120, 235), (110, 190, 60), (30, 40, 60), (235, 235, 235)
+STRIPES = (40, 40, 190), (200, 190, 195)           # the flag of the gate, as in the real pictures
 STOP_LINE_X, ARM_X, FINISH_X = -0.62, -1.02, -1.42
 # Marks that are not lane lines: finish squares, brake bars, stop line, front of the bays (x0, x1, y0, y1).
 NOT_LINES = [(-1.48, -1.36, -2.03, -1.50), (1.12, 1.48, -2.0, -1.47), (-0.70, -0.58, -1.05, -0.72),
@@ -122,7 +123,8 @@ class World:
         if state == 'closed':
             self.arm = [Box(ARM_X, -0.815, 0.012, 0.33, 0.044, 0.056, WOOD, lidar=False),
                         Box(ARM_X, -0.72, 0.014, 0.06, 0.044, 0.056, (60, 60, 230), lidar=False),
-                        Box(ARM_X, -0.983, 0.004, 0.05, 0.05, 0.17, (90, 90, 235), lidar=self.flag)]
+                        *[Box(ARM_X, -0.983, 0.004, 0.05, z, z + 0.012, color, lidar=self.flag)
+                          for i, z in enumerate(np.arange(0.05, 0.165, 0.012)) for color in [STRIPES[i % 2]]]]
         else:
             self.arm = [Box(ARM_X, -0.65, 0.012, 0.012, 0.05, 0.38, WOOD, lidar=False)]
 
@@ -296,7 +298,7 @@ class Lap:
                     world.set_gate('open')
             if x < ARM_X - 0.2:
                 notes['passed_gate'] = True
-        if notes['finished'] is None and self.travelled > 12 and y < -1.4 and -1.6 < x and x > FINISH_X:
+        if notes['finished'] is None and notes['passed_gate'] and y < -1.4 and -1.6 < x and x > FINISH_X:
             notes['finished'] = round(self.t, 1)
         if notes['finished'] is not None and self.stopped_s > 1.0:
             notes['stopped_after_finish'] = True
@@ -344,7 +346,7 @@ class Lap:
             self.t += DT
             if until is not None and until(self):
                 break
-            if self.notes['stopped_after_finish'] or self.stopped_s > 40.0 or stage == 'fault':
+            if self.notes['stopped_after_finish'] or self.stopped_s > 40.0:
                 break
         self.notes['time'] = round(self.t, 1)
         self.notes['blocks'] = node.course.blocks_passed if node.course is not None else None
@@ -399,7 +401,7 @@ def main():
     args = parser.parse_args()
     for seed in range(args.seed, args.seed + args.laps):
         notes, _ = drive_lap(World(args.first, args.occupied), seed=seed)
-        print(f'seed {seed}: {points(notes, args.occupied)} points of 45', json.dumps(notes))
+        print(f'seed {seed}: {points(notes, args.occupied)} points of 41', json.dumps(notes))
 
 
 if __name__ == '__main__':

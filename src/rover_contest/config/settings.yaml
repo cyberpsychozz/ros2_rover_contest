@@ -103,6 +103,9 @@ lane_follower:
     block_max_tries: 6            # how often in a row, then stay
     stop_dist_m: 0.20             # outside the block logic: stop for things closer than this
     stop_half_width_m: 0.115      # ... and less than this beside the centre line
+    obstacle_see_m: 0.60          # after the blocks: check the way for obstacles up to here ...
+    obstacle_gap_m: 0.08          # ... stand this far before them. SIM
+    obstacle_clear_s: 1.0         # ... and go on when the way has been free for this long
     lane_memory_m: 0.70           # remember the lane this far while a block hides the lines
     lane_memory_s: 8.0            # ... and for this long
     lane_memory_max_turn: 0.08    # ignore pictures that show a more different direction (next bend)
@@ -128,8 +131,44 @@ lane_follower:
     light_blob_max_px: 800
     green_frames: 3               # green pictures in a row before the start
 
-    # --- Course: distances after the previous station. NOT MEASURED on the real track --------------
-    blocks_timeout_s: 120.0
+    # --- Marks across the lane, found by the camera (marks.py) ------------------------------------
+    # On 1319 real pictures: stop line only at the gate, finish squares only at the finish.
+    mark_white_share: 0.85        # stop line: white over this share of the middle of the lane
+    finish_squares: 5             # finish: at least so many white squares along one line
+    flag_hue_width: 10            # flag of the gate: red is this close to hue 0 (OpenCV, 0..179)
+    flag_s_min: 100
+    flag_v_min: 80
+    flag_stripes: 3               # ... with at least so many red stripes above each other
+    flag_columns: 5               # ... in at least so many picture columns
+
+    # --- Gate (gate.py) ---------------------------------------------------------------------------
+    gate_before_line_m: 0.12      # stop with the bumper this far before the line; the rules allow 0.40. SIM
+    gate_confirm_frames: 2        # stop line in this many pictures in a row
+    gate_slow: 0.20               # speed as soon as the flag of the closed arm is seen
+    gate_flag_px: 10              # ignore flags narrower than this
+    gate_lifted_m: 0.20           # lower end of the flag above this height: the arm is up
+    gate_half_width_m: 0.15       # the lidar looks for the arm this far to both sides
+    gate_open_wait_s: 1.0         # drive when the arm has been gone for this long ...
+    gate_open_frames: 5           # ... and in this many pictures
+    gate_unseen_wait_s: 6.0       # no arm seen at all: drive after standing this long; the judge needs 3-4 s
+
+    # --- Finish -----------------------------------------------------------------------------------
+    finish_past_m: 0.15           # stop when the axle is this far behind the squares, then it rolls on
+    finish_pictures: 2            # believe the squares after this many pictures
+
+    # --- Stages of the lap (checkpoint_course.py) ---------------------------------------------------
+    # A limit does not stop the robot. It means "the station must be behind us, go on with the next one".
+    # Distances were measured in the simulator only, on the track map; make them generous.
+    start_stage: ''               # practice only: begin at blocks, seek_parking, gate_approach or finish
+    brake_limit_m: 3.8            # braking zone, from the start; its end is at 3.1
+    blocks_limit_m: 8.2           # three blocks, from the braking zone; the last one ends at 7.4
+    blocks_timeout_s: 90.0
+    avoid_after_blocks_m: 1.0     # steer round obstacles until here after the third block
+    gate_search_start_m: 4.0      # from the last block: do not look for the gate before; it is at 7.2
+    gate_search_limit_m: 9.0      # from the last block: the gate was missed
+    finish_search_start_m: 1.5    # from the gate: do not look for the finish before; it is at 2.8
+    finish_distance_m: 3.6        # from the gate: squares not seen, stop here
+    finish_limit_m: 10.8          # from the last block, if the gate was missed too; the finish is at 9.9
     parking_search_start_m: 2.0
     parking_search_limit_m: 3.0
     parking_blue_fraction: 0.45
@@ -139,9 +178,3 @@ lane_follower:
     parking_depth_m: 0.67
     parking_speed: 0.07
     parking_timeout_s: 60.0
-    gate_search_start_m: 2.4
-    gate_search_limit_m: 4.7
-    gate_stop_m: 0.32
-    gate_half_width_m: 0.15
-    gate_wait_timeout_s: 30.0
-    finish_distance_m: 3.3

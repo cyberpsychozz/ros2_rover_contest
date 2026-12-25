@@ -292,9 +292,9 @@ def test_lines_crossed_while_parking_do_not_stop_the_robot_later(drive):  # noqa
     def scenario(robot):
         run_frames(robot, draw_road())
         robot.node.off_lane.off_lane = True              # the yellow line was crossed on the way in
-        robot.node.course.step = lambda *args: (0.05, 0.0)  # a parking manoeuvre is in control
+        robot.node.course.step = lambda *args, **seen: (0.05, 0.0)  # a parking manoeuvre is in control
         run_frames(robot, draw_road(), count=1)
-        robot.node.course.step = lambda *args: None      # back to lane following
+        robot.node.course.step = lambda *args, **seen: None      # back to lane following
         run_frames(robot, draw_road())
         assert robot.speed[0] > 0.0
     drive(scenario, checkpoints=True, wait_for_green=False, enable_brake_stop=False, stop_off_lane=True)

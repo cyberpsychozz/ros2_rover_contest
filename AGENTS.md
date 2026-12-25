@@ -23,8 +23,9 @@ The repository is split into two independent stacks. When changing one, don't br
   - `src/rover_contest/rover_contest/line_guard.py` — last word on steering: keeps the predicted way of the wheels off the lines
   - `src/rover_contest/rover_contest/brake_zone.py`, `stopping.py` — stop in the braking zone; stop at a chosen place
   - `src/rover_contest/rover_contest/block_gap.py` — driving through the gap beside a block (lane from the camera minus block from the lidar), no ROS inside
+  - `src/rover_contest/rover_contest/marks.py`, `gate.py` — camera marks (stop line, gate flag, finish squares); stop, wait and go at the gate, cross the finish
   - `src/rover_contest/test/track_sim.py` — closed-loop simulator for tests: the real `lane_follower` node with a drawn camera picture and lidar on the track map (`test/data/track_map.png`), no ROS or Gazebo needed
-  - `src/rover_contest/rover_contest/checkpoint_course.py` — checkpoint state machine (green traffic light → 3 blocks → blue parking → barrier → finish)
+  - `src/rover_contest/rover_contest/checkpoint_course.py` — checkpoint state machine (green traffic light → braking zone → 3 blocks → blue parking → barrier → finish). A missed station is logged and skipped; it must never stop the robot
   - `src/rover_contest/rover_contest/traffic_light.py` — finds the green lamp in the frame to start `CheckpointCourse`
   - `src/rover_contest/config/settings.yaml` — **all tuning values of the real robot**: speeds, steering, motor control, blocks, traffic light, stations. Both nodes read it; do not add numbers to the code or defaults to the launch files
   - `src/rover_contest/rover_contest/geometry.py` — measured facts (robot size, lane width, camera position)

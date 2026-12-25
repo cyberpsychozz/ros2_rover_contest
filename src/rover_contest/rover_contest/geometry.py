@@ -11,4 +11,5 @@ WHEEL_HALF_M = 0.11          # outer side of the wheels from the centre line
 # Fitted on the lidar distance to the blocks in run_20261225_152319, frames 124-130 (spread about 5%).
 # The horizon row is measured by the robot itself at the start. Re-fit both if the camera is moved.
 CAMERA_X_M = 0.065
+CAMERA_Z_M = 0.103           # height above the ground
 CAMERA_DEPTH_K = 24.8

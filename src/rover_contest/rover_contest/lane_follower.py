@@ -12,13 +12,15 @@ from time import monotonic
 import cv2 as cv
 import numpy as np
 
-from .block_gap import BlockConfig, BlockPilot, something_ahead
+from .block_gap import BlockConfig, BlockPilot, free_way, something_ahead
 from .brake_zone import BrakeConfig, BrakeStop, last_bar
 from .checkpoint_course import CheckpointConfig, CheckpointCourse
 from .geometry import CAMERA_DEPTH_K, CAMERA_X_M, LANE_WIDTH_M, WHEEL_HALF_M
+from .gate import FinishConfig, FinishLine, GateConfig, GateStop
 from .line_guard import GuardConfig, safe_turn
+from .marks import MarkConfig, find_finish, find_flag, find_stop_line, px_per_m, view_from_above
 from .perception import blocked, scan_points
-from .stopping import StopConfig
+from .stopping import StopConfig, speed_to_stop
 from .track import clamp
 from .traffic_light import LightConfig, LightDetection, find_green_light
 
@@ -834,6 +836,10 @@ def main(args=None) -> None:
             self.avoid_speed_cap = setting('avoid_speed_cap', 0.15)
             self.stop_dist_m = setting('stop_dist_m', 0.20)
             self.stop_half_width_m = setting('stop_half_width_m', 0.115)
+            self.obstacle_see_m = setting('obstacle_see_m', 0.60)
+            self.obstacle_gap_m = setting('obstacle_gap_m', 0.08)
+            self.obstacle_clear_s = setting('obstacle_clear_s', 1.0)
+            self.obstacle_time = None
             self.enable_brake_stop = setting('enable_brake_stop', True)
             self.stop_config = config(StopConfig)
             self.brake = BrakeStop(config(BrakeConfig), self.stop_config, self.min_linear, self.max_linear)
@@ -843,6 +849,9 @@ def main(args=None) -> None:
                 self.enable_brake_stop = True
                 self.course = CheckpointCourse(config(CheckpointConfig), wait_for_green=setting('wait_for_green', True))
                 self.light_config = config(LightConfig)
+                self.mark_config = config(MarkConfig)
+                self.gate = GateStop(config(GateConfig), self.stop_config, self.min_linear, self.max_linear)
+                self.finish = FinishLine(config(FinishConfig))
             self.light = LightDetection()
             self.sensors_ok = False
             self.control_ok = False
@@ -852,7 +861,6 @@ def main(args=None) -> None:
             self.short_pose = ShortRangePose()
             self.mavlink_mono = None
             self.blue_fraction = 0.0
-            self.gate_scan_usable = False
 
             self.detector = config(LaneDetector)
             self.lane_config = config(LaneConfig)
@@ -925,6 +933,19 @@ def main(args=None) -> None:
                 self.pilot.move(pose)
                 self.pilot.see_lines(hide_blocks(view.yellow_far, scan), hide_blocks(view.white_far, scan), now)
 
+        def watch_marks(self, bgr: np.ndarray, now: float) -> None:
+            """Look for the gate and the finish, but only on the part of the lap where they can be."""
+            watch_gate, watch_finish = self.course.watch_gate, self.course.watch_finish
+            if not (watch_gate or watch_finish):
+                return
+            above = view_from_above(bgr, self.detector)
+            if watch_gate:
+                self.gate.look()
+                flag = find_flag(bgr, self.detector.lane_width_y0, self.mark_config)
+                self.gate.see(now, find_stop_line(above, self.mark_config), flag, self.scan, px_per_m(self.detector))
+            if watch_finish:
+                self.finish.see(now, find_finish(above, self.mark_config))
+
         def level_camera(self, pairs: np.ndarray) -> None:
             horizon = self.horizon.add(pairs)
             if horizon is not None and abs(horizon - self.detector.lane_width_y0) > 0.5:
@@ -943,7 +964,8 @@ def main(args=None) -> None:
 
         def reset_brake(self) -> None:
             """Arm the braking-zone stop, or keep it off until the rover really starts."""
-            if not self.enable_brake_stop:
+            if not self.enable_brake_stop or (
+                    self.course is not None and self.course.state not in ('wait_green', 'start_and_brake')):
                 self.brake.reset('done')
             elif self.course is not None and self.course.state == 'wait_green':
                 self.brake.reset('waiting')
@@ -977,6 +999,8 @@ def main(args=None) -> None:
             if enabled and not self.control_enabled and self.enable_brake_stop:
                 if self.course is not None:
                     self.course.reset()
+                    self.gate.reset()
+                    self.finish.reset()
                     self.blue_fraction = 0.0
                 self.reset_brake()
                 self.get_logger().info(f'Control enabled: braking-zone stop {self.brake.state}')
@@ -988,16 +1012,6 @@ def main(args=None) -> None:
             if msg.ranges and msg.angle_increment > 0 and not all(np.isnan(msg.ranges)):
                 self.scan = scan_points(msg)
                 self.scan_mono = monotonic()
-                if self.course is not None:
-                    if len(self.scan) > 0:
-                        x, y = self.scan.T
-                        cfg = self.course.config
-                        # Require actual returns down the centre beyond the arm before
-                        # accepting that it lifted. An empty scan cannot open the gate.
-                        beyond_gate = (x >= cfg.gate_stop_m) & (abs(y) <= cfg.gate_half_width_m)
-                        self.gate_scan_usable = np.count_nonzero(beyond_gate) >= 3
-                    else:
-                        self.gate_scan_usable = False
 
         def on_odom(self, msg: Odometry) -> None:
             p = msg.pose.pose.position
@@ -1042,6 +1056,8 @@ def main(args=None) -> None:
                 if self.brake.see(self.last_brake_frac, bar):
                     self.get_logger().info(f'Braking zone confirmed (yellow_frac={self.last_brake_frac:.2f}), '
                                            f'stop in {self.brake.remaining_m:.2f} m')
+            if self.course is not None and self.control_enabled:
+                self.watch_marks(bgr, now)
             det = self.detector.detect(bgr, self.tracker.center_x, self.tracker.width_scale)
             det = self.tracker.update(det, now, self.detector, bgr.shape[1])
             if det.valid:
@@ -1086,7 +1102,7 @@ def main(args=None) -> None:
             w = 0.0
             self.guard_push = 0.0
             odom_fresh = odom_age is not None and odom_age < 0.5
-            brake_limit = None
+            brake_limit = gate_limit = None
             if control_ok:
                 was_holding = self.brake.state == 'holding'
                 brake_limit = self.brake.step(now, self.course_velocity[0] if odom_fresh else None)
@@ -1108,19 +1124,24 @@ def main(args=None) -> None:
                 if not (self.sensors_ok and control_ok):
                     self.course.invalidate_observations()
                 else:
-                    stage = self.course.state
+                    stage, missed = self.course.state, len(self.course.missed)
+                    if self.course.watch_gate:
+                        gate_limit = self.gate.step(now, self.course_velocity[0])
+                    finished = self.course.watch_finish and self.finish.step(now, self.course_velocity[0])
                     station_cmd = self.course.step(
                         now, self.course_pose, *self.course_velocity, self.scan,
-                        self.scan_mono, self.cam_mono, self.blue_fraction,
-                        self.brake.state == 'done', self.gate_scan_usable, self.light.green,
-                        self.pilot.passed,
+                        self.scan_mono, self.cam_mono, self.blue_fraction, self.brake.state == 'done',
+                        light_green=self.light.green, blocks_passed=self.pilot.passed,
+                        gate=self.gate.state, finished=finished,
                     )
                     if self.course.state != stage:
                         change = f'Checkpoint: {stage} -> {self.course.state}'
-                        if self.course.fault:
-                            self.get_logger().warning(f'{change} ({self.course.fault})')
+                        if len(self.course.missed) > missed:
+                            self.get_logger().warning(f'{change} ({self.course.fault}), driving on')
                         else:
                             self.get_logger().info(change)
+                        if stage == 'start_and_brake' and self.brake.state != 'done':
+                            self.brake.reset('done')     # too late: do not stop at something else yellow
                         if stage == 'wait_green':
                             self.reset_brake()
                             self.light = LightDetection()
@@ -1139,8 +1160,8 @@ def main(args=None) -> None:
             elif not sensors_ok:
                 reason = 'waiting_for_fresh_sensors'
                 self.pid.reset()
-            elif brake_limit == 0.0:
-                reason = 'brake_hold'
+            elif brake_limit == 0.0 or gate_limit == 0.0:
+                reason = 'brake_hold' if brake_limit == 0.0 else 'gate_wait'
                 self.pid.reset()
             elif checkpoint_wait:
                 reason = checkpoint_wait
@@ -1149,7 +1170,7 @@ def main(args=None) -> None:
                 v, w = station_cmd
                 self.pid.reset()
                 self.reset_lane()  # parking crosses lines on purpose: do not count it as leaving the lane
-                reason = self.course.fault or self.course.state
+                reason = self.course.state
                 if blocked(self.scan, v) or (
                     v > 0 and is_stop_blocked(self.scan, self.stop_dist_m, half_width=self.stop_half_width_m)
                 ) or (
@@ -1176,23 +1197,35 @@ def main(args=None) -> None:
             else:
                 dt = 0.05 if self.last_ctrl_mono is None else (now - self.last_ctrl_mono)
                 eff_error = self.last_det.error
+                ahead_blocked = False
                 w = self.pid.step(eff_error, dt)
                 v = target_linear_speed(eff_error, self.min_linear, self.max_linear, self.slow_factor)
                 target = bend_speed(self.clear_m, self.scanner.limit_m, self.bend_linear, self.max_linear,
                                     self.lane_config.bend_near_m)
                 self.bend_v = ease_speed(target, self.bend_v, dt, self.lane_config.speed_up_per_s)
                 v = min(v, self.bend_v)
-                if brake_limit is not None:
-                    v = min(v, brake_limit)
+                for limit in (brake_limit, gate_limit):
+                    if limit is not None:
+                        v = min(v, limit)
                 if avoidance and something_ahead(self.scan, self.block_config.block_see_m):
                     v = min(v, self.avoid_speed_cap)
                 w = self.steer_off_lines(w, avoiding=False)
+                if self.course is not None and not avoidance:
+                    # Away from the blocks nothing may be on our way: a closed arm, a person, a robot.
+                    way = free_way(self.scan, max(v, self.min_linear), w, self.obstacle_see_m)
+                    if way is not None:
+                        v = min(v, speed_to_stop(way - self.obstacle_gap_m, max(self.course_velocity[0], self.min_linear),
+                                                 self.min_linear, self.max_linear, self.stop_config))
+                        if v == 0.0:
+                            self.obstacle_time = now
+                    # Do not creep on because the way looks free for a moment.
+                    ahead_blocked = self.obstacle_time is not None and now - self.obstacle_time < self.obstacle_clear_s
                 guard_works = abs(self.guard_push) > 0.10  # less than that is normal lane keeping
                 if guard_works or self.tracker.suspicious:
                     v = min(v, self.bend_linear)  # slower means a tighter turn for the same w
                     reason = 'line_guard' if guard_works else 'false_lane'
                 backing = avoidance and self.pilot.back_from is not None
-                if backing or blocked(self.scan, v) or is_stop_blocked(
+                if backing or ahead_blocked or blocked(self.scan, v) or is_stop_blocked(
                     self.scan,
                     stop_dist_m=self.stop_dist_m,
                     half_width=self.stop_half_width_m,
@@ -1233,6 +1266,10 @@ def main(args=None) -> None:
                     report.update(
                         checkpoint=self.course.state,
                         checkpoint_fault=self.course.fault,
+                        gate=self.gate.state,
+                        gate_closed=self.gate.closed_frames >= 2,
+                        gate_line_m=None if self.gate.line_m is None else round(self.gate.line_m, 2),
+                        finish_m=None if self.finish.finish_m is None else round(self.finish.finish_m, 2),
                         light=self.light.state,
                         light_blob=self.light.blob,
                         green_frames=self.course.green_frames,
