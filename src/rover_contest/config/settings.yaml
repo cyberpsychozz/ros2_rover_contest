@@ -111,6 +111,7 @@ lane_follower:
     lane_memory_max_turn: 0.08    # ignore pictures that show a more different direction (next bend)
     lane_memory_near_m: 0.60      # once the lane is known, use lines only up to here
     lane_memory_outvote: 4        # pictures in a row that may replace a wrong memory
+    lane_memory_wrong_m: 0.125    # a line this far from where it should be speaks against the memory (SIM)
 
     # --- Traffic light ---------------------------------------------------------------------------
     # Tuned on saved frames of the real light from two runs, 2026-12-25 the latest: green lamp

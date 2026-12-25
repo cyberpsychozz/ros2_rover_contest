@@ -1210,8 +1210,9 @@ def main(args=None) -> None:
                 if avoidance and something_ahead(self.scan, self.block_config.block_see_m):
                     v = min(v, self.avoid_speed_cap)
                 w = self.steer_off_lines(w, avoiding=False)
-                if self.course is not None and not avoidance:
-                    # Away from the blocks nothing may be on our way: a closed arm, a person, a robot.
+                if self.course is not None and self.pilot.back_from is None:
+                    # Nothing may be on our way here: a closed arm, a person, or a block while we do not
+                    # know the lane. With a known lane BlockPilot drives round the blocks, see above.
                     way = free_way(self.scan, max(v, self.min_linear), w, self.obstacle_see_m)
                     if way is not None:
                         v = min(v, speed_to_stop(way - self.obstacle_gap_m, max(self.course_velocity[0], self.min_linear),

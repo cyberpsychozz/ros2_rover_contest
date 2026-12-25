@@ -190,3 +190,21 @@ def test_whole_block_section_in_the_simulator(first):
                          stage='blocks', until=lambda lap: lap.pose[0] < -1.75 or lap.pose[1] < 1.0)
     assert notes['hit'] == [] and notes['line'] == []
     assert notes['blocks'] == 3
+
+
+def line_points(lane, side, start=0.15, end=0.55, inside=0.0):
+    """Points of one line of a lane, side +1 = yellow. inside: this much closer to the middle."""
+    return np.array([lane.to_robot(along, side * (HALF_LANE - inside)) for along in np.arange(start, end, 0.03)])
+
+
+@pytest.mark.parametrize('turned, inside, kept', [(0.0, 0.0, True), (0.0, 0.10, True), (0.45, 0.0, False)])
+def test_a_wrong_lane_memory_is_forgotten(turned, inside, kept):
+    """In the simulator the robot learned a straight piece of the zigzag, 21 degrees off, and followed it
+    over a line. But at the end of the zigzag the lines are 10 cm closer, and the memory is right."""
+    memory, pose, true = StraightLane(), (0.0, 0.0, 0.0), Lane(turned, 0.0)
+    learned = Lane(0.0, 0.0)
+    for i in range(15):
+        memory.update(line_points(learned, 1), line_points(learned, -1), pose, 0.0, 0.1 * i)
+    for i in range(4):       # now only the white line is visible: too little to propose another lane
+        memory.update(EMPTY, line_points(true, -1, end=0.35, inside=inside), pose, 0.0, 1.5 + 0.1 * i)
+    assert (memory.local(pose, 0.0, 2.0) is not None) == kept

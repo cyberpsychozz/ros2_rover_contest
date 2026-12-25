@@ -43,6 +43,7 @@ class BlockConfig:
     lane_memory_max_turn: float = 0.08
     lane_memory_near_m: float = 0.60
     lane_memory_outvote: int = 4
+    lane_memory_wrong_m: float = 0.125
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,7 @@ class StraightLane:
         self.seen_at = self.seen_time = 0.0
         self.average, self.pictures = 0.0, 0
         self.rival, self.votes = None, 0     # another lane that the last pictures show
+        self.against = 0                     # pictures in a row whose lines contradict the memory
 
     def update(self, yellow, white, pose, travelled, now):
         near = self.local(pose, travelled, now)
@@ -141,7 +143,7 @@ class StraightLane:
             self.average = direction
         elif self.pictures > 10 and abs(direction - self.average) > self.config.lane_memory_max_turn:
             return self._outvote(yellow, white, near, pose, travelled, now)
-        self.votes = 0
+        self.votes = self.against = 0
         self.pictures += 1
         self.average += (direction - self.average) / min(self.pictures, 60)
         self._remember(fit, pose, travelled, now)
@@ -155,6 +157,11 @@ class StraightLane:
 
     def _outvote(self, yellow, white, near, pose, travelled, now):
         """The picture does not fit the memory. Does it show another lane, and the same one each time?"""
+        if near is not None:
+            self.against = self.against + 1 if self._contradicts(yellow, white, near) else 0
+            if self.against >= self.config.lane_memory_outvote:
+                self.clear()       # better no lane than a wrong one: it would steer us over a line
+                return None
         fit = fit_lane(yellow, white) if near is not None else None
         if fit is None:
             return near
@@ -167,6 +174,12 @@ class StraightLane:
         self.votes, self.pictures, self.average = 0, 1, direction
         self._remember(fit, pose, travelled, now)
         return fit
+
+    def _contradicts(self, yellow, white, lane):
+        """Most lines are far from where they should be. At the end of the zigzag the lane is still narrower
+        and a line may lie 10 cm inside the remembered lane; that is no contradiction."""
+        off = np.concatenate((lane.to_lane(yellow)[:, 1] - HALF_LANE, lane.to_lane(white)[:, 1] + HALF_LANE))
+        return len(off) >= 6 and np.mean(np.abs(off) > self.config.lane_memory_wrong_m) > 0.5
 
     def local(self, pose, travelled, now):
         """The remembered lane seen from the present pose, or None if it is too old."""
