@@ -22,6 +22,7 @@ class CheckpointConfig:
     blocks_limit_m: float = 8.2
     blocks_timeout_s: float = 90.0
     avoid_after_blocks_m: float = 1.0
+    enable_parking: bool = True
     parking_start_m: float = 1.7
     parking_limit_m: float = 4.2
     gate_search_start_m: float = 4.0
@@ -33,7 +34,7 @@ class CheckpointConfig:
     def __post_init__(self):
         if self.start_stage not in ('', *PRACTICE_STAGES):
             raise ValueError(f'start_stage must be empty or one of {PRACTICE_STAGES}')
-        if not all(np.isfinite(v) and v > 0 for v in vars(self).values() if not isinstance(v, str)):
+        if not all(np.isfinite(v) and v > 0 for v in vars(self).values() if not isinstance(v, (str, bool))):
             raise ValueError('Checkpoint parameters must be finite and positive')
         if not (
             self.parking_start_m < self.parking_limit_m
@@ -78,7 +79,8 @@ class CheckpointCourse:
 
     @property
     def watch_bays(self):
-        return self.state == 'seek_parking' and self.after_blocks_m >= self.config.parking_start_m
+        return (self.config.enable_parking and self.state == 'seek_parking'
+                and self.after_blocks_m >= self.config.parking_start_m)
 
     @property
     def watch_gate(self):

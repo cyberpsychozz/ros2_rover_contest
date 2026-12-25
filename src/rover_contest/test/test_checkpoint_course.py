@@ -79,6 +79,17 @@ def test_gate_is_handled_although_the_parking_failed():
     assert lap.state == 'finish'
 
 
+def test_parking_can_be_switched_off():
+    lap = Lap(enable_parking=False)
+    lap.drive(blocks_passed=3)
+    lap.drive(blocks_passed=3)
+    for _ in range(40):
+        lap.drive(0.1)
+        assert not lap.course.watch_bays
+    lap.drive(0.4)
+    assert lap.state == 'gate_approach'
+
+
 def test_bays_are_looked_for_in_their_window_only():
     lap = Lap()
     lap.drive(blocks_passed=3)

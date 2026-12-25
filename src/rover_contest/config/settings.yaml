@@ -85,7 +85,7 @@ lane_follower:
     horizon_max_shift: 15.0       # largest believable camera tilt, in picture rows
 
     # --- Braking zone --------------------------------------------------------------------------
-    enable_brake_stop: true
+    enable_brake_stop: true       # counts for lane following only (--no-checkpoints); on the course it is always on
     brake_yellow_frac: 0.20       # share of yellow in the picture that means "braking zone"
     brake_confirm_frames: 3       # ... in this many pictures in a row
     brake_before_end_m: 0.18      # stop the wheel axle this far before the end of the zone (0.36 long). SIM
@@ -182,6 +182,7 @@ lane_follower:
     finish_search_start_m: 1.5    # from the gate: do not look for the finish before; it is at 2.8
     finish_distance_m: 3.6        # from the gate: squares not seen, stop here
     finish_limit_m: 10.8          # from the last block, if the gate was missed too; the finish is at 9.9
+    enable_parking: true          # false: drive past the bays (9 points less, about 20 s faster)
     parking_start_m: 1.7          # from the last block: do not look for the bays before; they begin at 2.4
     parking_limit_m: 4.2          # from the last block: the bays were missed; they end at 3.6
 
