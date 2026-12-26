@@ -4,9 +4,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 import pytest
-import yaml
 
-from rover_contest.checkpoint_course import CheckpointConfig
 from rover_contest.traffic_light import LightConfig, find_green_light
 
 CFG = LightConfig()
@@ -79,12 +77,3 @@ def test_invalid_settings_are_rejected():
         LightConfig(light_y_min=300, light_y_max=200)
     with pytest.raises(ValueError):
         LightConfig(light_blob_min_px=900)
-
-
-def test_config_file_matches_parameter_names_and_types():
-    path = Path(__file__).parents[1] / 'config' / 'checkpoints.yaml'
-    params = yaml.safe_load(path.read_text(encoding='utf-8'))['lane_follower']['ros__parameters']
-    defaults = {**vars(CheckpointConfig()), **vars(LightConfig())}
-    assert set(params) == set(defaults)
-    # ROS refuses to start the node when a value's type differs from the default's.
-    assert {k: type(v) for k, v in params.items()} == {k: type(v) for k, v in defaults.items()}

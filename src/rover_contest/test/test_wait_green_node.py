@@ -26,9 +26,10 @@ class FakeNode:
     params = {}
 
     def __init__(self, _name):
-        self.sent, self.services = {}, {}
+        self.sent, self.services, self.declared = {}, {}, {}
 
-    def declare_parameter(self, name, default):
+    def declare_parameter(self, name, default, _descriptor=None):
+        self.declared[name] = default
         return SimpleNamespace(value=self.params.get(name, default))
 
     def create_publisher(self, _type, topic, _qos):
@@ -99,9 +100,8 @@ class Robot:
         return json.loads(self.node.sent['/lane/status'].data)
 
 
-@pytest.fixture
-def drive(monkeypatch):
-    """Call drive(scenario, **parameters): runs scenario(robot) inside the node's main()."""
+def make_drive(monkeypatch):
+    """Return drive(scenario, **parameters): runs scenario(robot) inside the node's main()."""
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(lane_follower, 'monotonic', lambda: clock.now)
 
@@ -118,6 +118,7 @@ def drive(monkeypatch):
             'rclpy.qos': {'qos_profile_sensor_data': None},
             'cv_bridge': {'CvBridge': lambda: bridge, 'CvBridgeError': RuntimeError},
             'geometry_msgs': {}, 'geometry_msgs.msg': {'TwistStamped': Message},
+            'rcl_interfaces': {}, 'rcl_interfaces.msg': {'ParameterDescriptor': Message},
             'nav_msgs': {}, 'nav_msgs.msg': {'Odometry': Message},
             'sensor_msgs': {}, 'sensor_msgs.msg': {'Image': Message, 'LaserScan': Message},
             'std_msgs': {}, 'std_msgs.msg': {'String': Message},
@@ -130,6 +131,11 @@ def drive(monkeypatch):
         lane_follower.main()
         assert len(ran) == 1
     return run
+
+
+@pytest.fixture
+def drive(monkeypatch):
+    return make_drive(monkeypatch)
 
 
 def road(lamp=None, braking_bars=False):
@@ -166,9 +172,12 @@ def test_braking_stop_is_kept_until_green(drive):
 
         # The stop still works in the real braking zone.
         robot.frame(road(braking_bars=True), count=8)
-        assert robot.node.brake_state == 'holding'
+        assert robot.node.brake.state == 'approach'     # these wheels stand still, so it never gets there
+        robot.node.brake.remaining_m = 0.0
+        robot.frame(road(), count=1)
+        assert robot.node.brake.state == 'holding'
         assert robot.speed == (0.0, 0.0)
-        robot.frame(road(), count=12)
+        robot.frame(road(), count=14)
         assert robot.status['checkpoint'] == 'blocks'
     drive(scenario)
 

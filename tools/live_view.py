@@ -3,6 +3,7 @@
 
 Serves a combined MJPEG stream at http://<host>:8080/ so you can watch what the
 robot sees from any laptop/phone browser without RViz or X11 forwarding.
+http://<host>:8080/runs lists the recordings; each one can be downloaded as one zip file.
 """
 import argparse
 import http.server
@@ -10,6 +11,7 @@ import json
 import math
 import threading
 import time
+from pathlib import Path
 
 import cv2 as cv
 import numpy as np
@@ -19,6 +21,8 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, LaserScan
 from std_msgs.msg import String
+
+import run_archive
 
 
 def draw_lidar_panel(
@@ -140,19 +144,24 @@ class LiveViewNode(Node):
         return combined
 
 
-def make_handler(node: LiveViewNode):
+def make_handler(node: LiveViewNode, runs_dir: Path):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, _fmt, *_args):
             return
 
         def do_GET(self):
+            if self.path == '/runs' or self.path.startswith('/runs/'):
+                run_archive.handle(self, runs_dir)
+                return
+
             if self.path == '/' or self.path.startswith('/index'):
                 html = (
                     '<!doctype html><html><head><meta charset="utf-8">'
                     '<title>Rover Live View</title>'
                     '<style>body{margin:0;background:#111;display:flex;justify-content:center;align-items:center;height:100vh}'
-                    'img{max-width:100%;max-height:100%;border:1px solid #333}</style>'
-                    '</head><body><img src="/stream.mjpg"></body></html>'
+                    'img{max-width:100%;max-height:100%;border:1px solid #333}'
+                    'a{position:fixed;top:8px;right:12px;color:#6cf;font:16px sans-serif}'
+                    '</style></head><body><img src="/stream.mjpg"><a href="/runs">Runs</a></body></html>'
                 ).encode('utf-8')
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -202,6 +211,7 @@ def main():
     parser = argparse.ArgumentParser(description='Live web viewer for rover camera + LiDAR')
     parser.add_argument('--host', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--runs', default='~/runs', help='Folder of record_run.py, offered at /runs')
     parser.add_argument('--save', default='', help='Save a single combined frame to path and exit')
     args = parser.parse_args()
 
@@ -220,7 +230,7 @@ def main():
         rclpy.shutdown()
         return
 
-    server = http.server.ThreadingHTTPServer((args.host, args.port), make_handler(node))
+    server = http.server.ThreadingHTTPServer((args.host, args.port), make_handler(node, Path(args.runs).expanduser()))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     print(f'Live view running at http://{args.host}:{args.port}/  (Ctrl+C to stop)', flush=True)

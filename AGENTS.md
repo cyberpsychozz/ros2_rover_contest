@@ -16,16 +16,26 @@ The repository is split into two independent stacks. When changing one, don't br
   - `tools/trial.py`, `tools/trial.sh`, `tools/sim-env.bash`, `tools/fetch-simulator.sh`
 - **Real robot (`Orange Pi` + `Pixhawk` + `USB camera` + `SLLIDAR C1`)**:
   - `src/rover_contest/launch/lane.launch.py` — lane following (camera + lidar + MAVLink bridge)
-  - `src/rover_contest/launch/checkpoints.launch.py` — `lane.launch.py` with the checkpoint scenario enabled (`checkpoints: true`, `config/checkpoints.yaml`)
+  - `src/rover_contest/launch/checkpoints.launch.py` — `lane.launch.py` with the checkpoint scenario enabled (`checkpoints: true`)
   - `src/rover_contest/launch/real.launch.py` — runs `race_node` on the real robot (`allow_real_time: true`)
   - `src/rover_contest/rover_contest/mavlink_bridge.py` — our own MAVLink v2 ↔ ROS 2 bridge with no external dependencies
-  - `src/rover_contest/rover_contest/lane_follower.py` — tape detector, PID, stop in the yellow zone, block avoidance, optional `CheckpointCourse` launch
-  - `src/rover_contest/rover_contest/checkpoint_course.py` — checkpoint state machine (green traffic light → 3 blocks → blue parking → barrier → finish)
+  - `src/rover_contest/rover_contest/lane_follower.py` — tape detector, PID, stop in the yellow zone, optional `CheckpointCourse` launch
+  - `src/rover_contest/rover_contest/line_guard.py` — last word on steering: keeps the predicted way of the wheels off the lines
+  - `src/rover_contest/rover_contest/brake_zone.py`, `stopping.py` — stop in the braking zone; stop at a chosen place
+  - `src/rover_contest/rover_contest/block_gap.py` — driving through the gap beside a block (lane from the camera minus block from the lidar), no ROS inside
+  - `src/rover_contest/rover_contest/marks.py`, `gate.py` — camera marks (stop line, gate flag, finish squares); stop, wait and go at the gate, cross the finish
+  - `src/rover_contest/rover_contest/bays.py`, `parking.py` — finds the two bays (camera) and the free one (lidar); drives in on an arc, stands, backs out
+  - `src/rover_contest/test/track_sim.py` — closed-loop simulator for tests: the real `lane_follower` node with a drawn camera picture and lidar on the track map (`test/data/track_map.png`), no ROS or Gazebo needed
+  - `src/rover_contest/rover_contest/checkpoint_course.py` — checkpoint state machine (green traffic light → braking zone → 3 blocks → blue parking → barrier → finish). A missed station is logged and skipped; it must never stop the robot
   - `src/rover_contest/rover_contest/traffic_light.py` — finds the green lamp in the frame to start `CheckpointCourse`
-  - `src/rover_contest/config/checkpoints.yaml` — checkpoint distances and geometry, traffic light thresholds
+  - `src/rover_contest/config/settings.yaml` — **all tuning values of the real robot**: speeds, steering, motor control, blocks, traffic light, stations. Both nodes read it; do not add numbers to the code or defaults to the launch files
+  - `src/rover_contest/rover_contest/geometry.py` — measured facts (robot size, lane width, camera position)
   - `lane_thresholds.yaml` — detector thresholds calibrated for the real track
   - `tools/tune_lane.py`, `tools/auto_tune_lane.py`, `tools/live_view.py`, `tools/save_frames.py` — threshold tuning, camera/lidar viewing, and frame saving
+  - `tools/record_run.py`, `tools/run_archive.py` — one folder per driving attempt in `~/runs` (telemetry, lidar, pictures, logs, settings used); download it as one zip from `http://<robot>:8080/runs`
   - `datasets/hand_walk/` — a recorded full lap of the real track (`hand_walk.mp4`, `hand_walk.tgz`)
+
+**What changed, why, and how to switch it off or revert it: `docs/changelog.md`.** Read it before changing driving code.
 
 Detailed documentation: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simulation.md`, `docs/architecture.md`, `docs/results.md`.
 
@@ -49,6 +59,7 @@ Detailed documentation: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simul
   - `docs/real-robot.md`
   Do not overwrite them wholesale or revert other people's changes — make targeted edits and coordinate the parameter/topic interface.
 - **Isolating new features**: put new stages and modes in separate modules with an enable flag and safe defaults (following the pattern of `checkpoint_course.py` and `checkpoints: true` in `checkpoints.launch.py`), so that the base `lane.launch.py` and `race.launch.py` keep working as before.
+- **Changelog**: every commit that changes how the robot drives, a setting or a tool gets an entry in `docs/changelog.md` with its hash, reason, settings, files and how it was checked (simulator, recordings or track). The rules are at the end of that file.
 - **Commits**: do not commit build artifacts and caches (`build/`, `install/`, `log/`, `runs/`, `__pycache__/`, `.pytest_cache/`) or temporary files.
 
 ## 3. Hardware and safety invariants (`Orange Pi` + `Pixhawk`)
@@ -67,7 +78,7 @@ Detailed documentation: `docs/real-robot.md`, `docs/lane-tuning.md`, `docs/simul
   - for the real robot, use `is_stop_blocked()` in `lane_follower.py` (currently `stop_dist_m=0.24`, `stop_half_width_m=0.125`), not the simulator's `perception.blocked()` (its margin is too small for the real stopping distance and latency).
 - **`/odom` odometry from the Pixhawk**:
   - the current build has no GPS and the wheel encoders are disabled (`WRC_ENABLE=0`), so `LOCAL_POSITION_NED` drifts noticeably in position and heading even at rest;
-  - when working with `checkpoint_course.py` and `config/checkpoints.yaml`, account for this drift and always verify search intervals and distances on the real track (do not rely on `/odom` for blind lane following).
+  - when working with `checkpoint_course.py` and `config/settings.yaml`, account for this drift and always verify search intervals and distances on the real track (do not rely on `/odom` for blind lane following).
 - **Camera and track**:
   - resolution is `640×480` (`v4l2_camera_node` on `/dev/video0`); the lane width model `width(y) = 7.131 * (y - 245.4)` was fitted on `hand_walk` — if the camera angle/height changes, it must be recomputed (`tools/auto_tune_lane.py`);
   - the real track has a turquoise-green acceleration/braking zone, horizontal yellow braking stripes, brown bumps (which fall into the yellow mask), and strong glare from the ceiling lights;
@@ -86,10 +97,9 @@ Run all commands from the root of `ros2_rover_contest`. **Keep the existing `PYT
     tools/tune_lane.py tools/auto_tune_lane.py tools/live_view.py
   PYTHONPATH="src/rover_contest:$PYTHONPATH" pytest -v src/rover_contest/test
   ```
-- On the robot (ROS 2 Lyrical, `ROS_DOMAIN_ID=23`):
+- On the robot (ROS 2 Lyrical, ROS domain 69, set in `tools/robot-env.bash`):
   ```bash
-  source /opt/ros/lyrical/setup.bash
-  export ROS_DOMAIN_ID=23
+  source tools/robot-env.bash
   colcon build --symlink-install --cmake-args -DBUILD_TESTING=OFF
   PYTHONPATH="src/rover_contest:$PYTHONPATH" pytest -v src/rover_contest/test
   ```

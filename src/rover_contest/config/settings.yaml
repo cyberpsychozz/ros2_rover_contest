@@ -1,0 +1,206 @@
+# ALL TUNING VALUES OF THE REAL ROBOT ARE IN THIS FILE.
+#
+# Change a number, then run tools/start_robot.sh again. No build is needed.
+#   one run only:      tools/start_robot.sh --practice max_linear:=0.25
+#   a second variant:  copy this file, then  tools/start_robot.sh --practice settings:=/path/to/copy.yaml
+# Each recording stores the values that were really used in its meta.json.
+#
+# Not here:
+#   lane_thresholds.yaml        colours of the road and the lines, written by tools/tune_lane.py
+#   rover_contest/geometry.py   measured facts: robot size, lane width, camera position
+#
+# Units: metres, seconds, m/s, rad, rad/s, unless the name says otherwise. 2 and 2.0 both work.
+# "SIM" = the value was only checked in the simulator (test/track_sim.py) or on recordings.
+
+# --- Both programs --------------------------------------------------------------------------
+/**:
+  ros__parameters:
+    max_linear: 0.30              # speed on straights; the motors manage about 0.35
+    max_angular: 0.85             # fastest turn
+
+# --- Motors and odometry ---------------------------------------------------------------------
+# Changing anything in this block or the one above also restarts lidar, camera and bridge.
+mavlink_bridge:
+  ros__parameters:
+    # Bench test of 2026-12-25: my_temp_tasks/bench-report-2026-12-25.md
+    thrust_per_ms: 0.67           # Pixhawk thrust for 1 m/s
+    max_thrust: 0.85              # upper limit of the thrust, 0..1; not measured separately
+    odom_scale: 0.75              # real metres / metres reported by the wheels, average of 8 pushes
+    # Speed control. Tuned on a model of the robot that matches the bench test, NOT on the track.
+    speed_gain: 4.0               # reaction to a speed error; 0 = off. Lower it if the speed swings
+    speed_integral: 6.0           # how fast a lasting speed error disappears; 0 = off
+    start_thrust: 0.70            # least thrust until the wheels turn; 0 = off
+    start_boost_s: 1.5            # longest start boost, so that a blocked robot is not pushed forever
+    brake_thrust: 0.30            # short reverse push when stopping; 0 = off. Lower it if the robot rolls back
+    brake_until: 0.08             # the reverse push ends below this speed. Raise it if the robot rolls back
+    brake_max_s: 1.5              # ... and after this time at the latest
+    cmd_timeout_s: 0.50           # no drive command for this long: Hold
+    stream_hz: 20.0
+    stop_on_zero: false
+    serial_port: /dev/ttyS3
+    baudrate: 57600
+
+# --- Recording of every run (tools/record_run.py) ----------------------------------------------
+# About 0.4 MB per second, 45 MB for one lap. Pictures take nearly all of it.
+run_recorder:
+  ros__parameters:
+    record_raw_fps: 3.0           # camera pictures per second, 0 = none; needed to try new code on a recording
+    record_debug_fps: 5.0         # pictures with the detected lines drawn in, per second, 0 = none
+    record_scan_fps: 5.0          # lidar scans per second, 0 = none
+    record_jpeg_quality: 80       # 1..100
+    record_tail_s: 2.0            # go on recording after control is switched off: the robot still rolls
+    record_warn_free_gb: 2.0      # less free disk: warn at the start
+    record_min_free_gb: 0.3       # less free disk: do not record, so the robot's disk never fills up
+
+lane_follower:
+  ros__parameters:
+    # --- Speed and steering ------------------------------------------------------------------
+    min_linear: 0.10              # slower than this the motors do not roll smoothly
+    bend_linear: 0.20             # speed in the tightest bends
+    bend_near_m: 0.55             # road ends this close ahead: drive bend_linear
+    speed_up_per_s: 0.20          # slow down at once, speed up only this fast
+    slow_factor: 1.85             # how much a big lane error slows the robot down
+    kp: 1.40                      # steering: reaction to the lane error
+    ki: 0.0
+    kd: 0.18                      # steering: damping. Raise it if the robot snakes
+    lane_lost_timeout_s: 1.0      # no line seen for this long: stop
+    max_sensor_age_s: 1.5         # camera or lidar silent for this long: stop
+    cmd_frame_id: base_link
+
+    # --- Line guard: steers away from a line, whatever else wants to steer --------------------
+    guard_margin_m: 0.05          # react when a line is closer to the wheels than this
+    guard_margin_avoid_m: 0.015   # the same beside a block, where the robot has to come nearer
+    guard_path_m: 0.30            # check the way of the wheels this far ahead. SIM
+    guard_path_avoid_m: 0.09      # the same beside a block. SIM
+    guard_turn_delay_s: 0.20      # the robot starts to turn this late (measured 0.20-0.25)
+    guard_return: 0.30            # already too close: get away by this much per metre at least. SIM
+    guard_ahead_m: 0.42           # use line points up to here
+    line_memory_s: 3.0            # remember lines that left the picture for this long ...
+    line_memory_m: 0.60           # ... and this far
+    line_flicker_s: 0.30          # keep a line the camera does not see any more for this long
+    stop_off_lane: false          # stop after crossing a line. Off: a false alarm would end the attempt
+    false_lane_jump_px: 155.0     # the lane jumped sideways by more than this: do not believe it
+    false_lane_stop_s: 0.5        # only such lanes for this long: stop
+    false_lane_accept_s: 1.5      # it stays in one place for this long: believe it after all
+    horizon_max_shift: 15.0       # largest believable camera tilt, in picture rows
+
+    # --- Braking zone --------------------------------------------------------------------------
+    enable_brake_stop: true       # counts for lane following only (--no-checkpoints); on the course it is always on
+    brake_yellow_frac: 0.20       # share of yellow in the picture that means "braking zone"
+    brake_confirm_frames: 3       # ... in this many pictures in a row
+    brake_before_end_m: 0.18      # stop the wheel axle this far before the end of the zone (0.36 long). SIM
+    brake_blind_m: 0.45           # zone seen but its bars not measured: stop after this distance. SIM
+    brake_hold_s: 1.8             # stand still for this long; the rules ask for 1.0
+    brake_wait_still_s: 3.0       # go on after this extra time even if the wheels still report movement
+
+    # --- Stopping at a place (braking zone, gate, parking) --------------------------------------
+    stop_roll_s: 0.9              # the robot rolls on for speed x this. Stops too late: raise it. SIM
+    stop_slow_down: 0.6           # speed allowed per metre that is left. SIM
+
+    # --- Roadwork blocks (block_gap.py) --------------------------------------------------------
+    avoid_obstacles: true
+    avoid_speed_cap: 0.15         # speed beside blocks
+    block_see_m: 0.65             # something is closer than this ahead: slow down
+    block_start_m: 0.75           # start steering for the gap this far before a block
+    block_approach_m: 0.25        # length of the way from the middle of the lane to the first gap. SIM
+    block_lookahead_m: 0.18       # aim at the path this far ahead; shorter = sharper turns. SIM
+    block_clearance_m: 0.09       # wide gap: stay this far from the block
+    block_min_clearance_m: 0.02   # a gap must leave this much on both sides
+    block_fix_side_m: 0.60        # closer than this the chosen side does not change any more
+    block_max_heading: 0.60       # never turn farther away from the lane direction
+    block_confirm_scans: 3        # lidar scans before something counts as a block
+    block_stop_m: 0.13            # stop if the way is not free for this long
+    block_back_m: 0.12            # no gap: back up this far and look again
+    block_back_speed: 0.10
+    block_max_tries: 6            # how often in a row, then stay
+    stop_dist_m: 0.20             # outside the block logic: stop for things closer than this
+    stop_half_width_m: 0.115      # ... and less than this beside the centre line
+    obstacle_see_m: 0.60          # after the blocks: check the way for obstacles up to here ...
+    obstacle_gap_m: 0.08          # ... stand this far before them. SIM
+    obstacle_clear_s: 1.0         # ... and go on when the way has been free for this long
+    lane_memory_m: 0.70           # remember the lane this far while a block hides the lines
+    lane_memory_s: 8.0            # ... and for this long
+    lane_memory_max_turn: 0.08    # ignore pictures that show a more different direction (next bend)
+    lane_memory_near_m: 0.60      # once the lane is known, use lines only up to here
+    lane_memory_outvote: 4        # pictures in a row that may replace a wrong memory
+    lane_memory_wrong_m: 0.125    # a line this far from where it should be speaks against the memory (SIM)
+
+    # --- Traffic light ---------------------------------------------------------------------------
+    # Tuned on saved frames of the real light from two runs, 2026-12-25 the latest: green lamp
+    # at x=72..134 y=225..240, hue 79, 49..394 px; nothing else green above 34 px in the region.
+    # Red was checked on real frames too. YELLOW IS NOT TESTED ON THE REAL LIGHT.
+    # To re-tune, save frames at the start line: docs/real-robot.md, "Светофор".
+    # Pixels are for a 640x480 picture. Where the centre of the lamp may be: left half, above the
+    # turquoise start floor. If the light is moved to the right side, set light_x_max: 640.
+    light_x_min: 0
+    light_x_max: 320
+    light_y_min: 170
+    light_y_max: 255
+    light_h_min: 60               # green in OpenCV HSV (hue 0..179); daylight windows are above 90
+    light_h_max: 88
+    light_s_min: 150
+    light_v_min: 60               # the lamp centre is overexposed, only its dimmer glow is green
+    light_blob_min_px: 40         # size of the lamp
+    light_blob_max_px: 800
+    green_frames: 3               # green pictures in a row before the start
+
+    # --- Marks across the lane, found by the camera (marks.py) ------------------------------------
+    # On 1319 real pictures: stop line only at the gate, finish squares only at the finish.
+    mark_white_share: 0.85        # stop line: white over this share of the middle of the lane
+    finish_squares: 5             # finish: at least so many white squares along one line
+    flag_hue_width: 10            # flag of the gate: red is this close to hue 0 (OpenCV, 0..179)
+    flag_s_min: 100
+    flag_v_min: 80
+    flag_stripes: 3               # ... with at least so many red stripes above each other
+    flag_columns: 5               # ... in at least so many picture columns
+
+    # --- Gate (gate.py) ---------------------------------------------------------------------------
+    gate_before_line_m: 0.12      # stop with the bumper this far before the line; the rules allow 0.40. SIM
+    gate_confirm_frames: 2        # stop line in this many pictures in a row
+    gate_slow: 0.20               # speed as soon as the flag of the closed arm is seen
+    gate_flag_px: 10              # ignore flags narrower than this
+    gate_lifted_m: 0.20           # lower end of the flag above this height: the arm is up
+    gate_half_width_m: 0.15       # the lidar looks for the arm this far to both sides
+    gate_open_wait_s: 1.0         # drive when the arm has been gone for this long ...
+    gate_open_frames: 5           # ... and in this many pictures
+    gate_unseen_wait_s: 6.0       # no arm seen at all: drive after standing this long; the judge needs 3-4 s
+
+    # --- Finish -----------------------------------------------------------------------------------
+    finish_past_m: 0.15           # stop when the axle is this far behind the squares, then it rolls on
+    finish_pictures: 2            # believe the squares after this many pictures
+
+    # --- Stages of the lap (checkpoint_course.py) ---------------------------------------------------
+    # A limit does not stop the robot. It means "the station must be behind us, go on with the next one".
+    # Distances were measured in the simulator only, on the track map; make them generous.
+    start_stage: ''               # practice only: begin at blocks, seek_parking, gate_approach or finish
+    brake_limit_m: 3.8            # braking zone, from the start; its end is at 3.1
+    blocks_limit_m: 8.2           # three blocks, from the braking zone; the last one ends at 7.4
+    blocks_timeout_s: 90.0
+    avoid_after_blocks_m: 1.0     # steer round obstacles until here after the third block
+    gate_search_start_m: 4.0      # from the last block: do not look for the gate before; it is at 7.2
+    gate_search_limit_m: 9.0      # from the last block: the gate was missed
+    finish_search_start_m: 1.5    # from the gate: do not look for the finish before; it is at 2.8
+    finish_distance_m: 3.6        # from the gate: squares not seen, stop here
+    finish_limit_m: 10.8          # from the last block, if the gate was missed too; the finish is at 9.9
+    enable_parking: true          # false: drive past the bays (9 points less, about 20 s faster)
+    parking_start_m: 1.7          # from the last block: do not look for the bays before; they begin at 2.4
+    parking_limit_m: 4.2          # from the last block: the bays were missed; they end at 3.6
+
+    # --- Parking (bays.py, parking.py) ----------------------------------------------------------------
+    bay_hue_min: 96               # blue of the bays (OpenCV HSV); on real pictures 102-112
+    bay_hue_max: 116
+    bay_s_min: 90                 # colour strength; the bays gave 75-165 on real pictures. Colour alone is not
+                                  # enough: road that reflects the blue wall reaches 90-180 too. So the place
+                                  # left of the lane, the distance window and park_pictures must fit as well
+    bay_v_min: 80
+    park_pictures: 3              # pictures that must agree on the place of the bays
+    park_scans: 4                 # lidar scans in a row that must agree on which bay is free
+    park_marker_points: 5         # lidar points in a bay that make it occupied; the marker gives 9-17
+    park_unclear_s: 4.0           # still unclear: stand this long, then try the near bay
+    park_speed: 0.15
+    park_radius_m: 0.20           # quarter circle into the bay; 0.15 m/s / 0.20 m = 0.75 rad/s. SIM
+    park_lookahead_m: 0.14        # follow the way by aiming this far ahead; shorter = sharper. SIM
+    park_correct_m: 0.12          # looking into the bay, the camera may move the way sideways by this much
+    park_gap_m: 0.06              # stop this far before something in the bay. SIM
+    park_hold_s: 2.5              # stand in the bay for this long; the rules ask for 2.0
+    park_timeout_s: 50.0          # after this long: back to the lane and on to the gate

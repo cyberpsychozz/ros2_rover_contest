@@ -1,0 +1,44 @@
+:root { --bg: #0e1114; --card: #161b20; --line: #2a323a; --text: #e4e9ee; --dim: #93a0ad;
+  --measured: #4cc3ff; --command: #ffb03b; --good: #4fc98a; --bad: #ff6b61; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: var(--bg); border-bottom: 1px solid var(--line); }
+#run { color: var(--dim); overflow-wrap: anywhere; flex: 1; min-width: 0; font-size: 13px; }
+.chip { padding: 2px 9px; border-radius: 4px; background: var(--line); font-weight: 600; white-space: nowrap; }
+.chip.live { background: #1d5c3c; } .chip.lost { background: #97281f; } .chip.replay { background: #705000; }
+.toggle { display: flex; align-items: center; gap: 6px; padding: 6px 0; cursor: pointer; }
+.toggle input { width: 20px; height: 20px; }
+main { display: grid; gap: 10px; padding: 10px; grid-template-columns: repeat(12, minmax(0, 1fr)); max-width: 1700px; margin: auto; align-items: start; }
+section { grid-column: span 3; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px; min-width: 0; }
+#cameraBox { grid-column: span 7; padding: 0; overflow: hidden; } #mapBox { grid-column: span 5; }
+.dbg { display: none; } .debugOn .dbg { display: block; }
+h2 { font-size: 13px; margin: 0 0 6px; color: var(--dim); font-weight: 600; }
+#picture { position: relative; aspect-ratio: 4 / 3; background: #000; max-height: 72vh; width: 100%; }
+#frame { width: 100%; height: 100%; object-fit: contain; display: block; }
+#pictureNote { position: absolute; left: 8px; top: 8px; background: #000b; padding: 2px 8px; border-radius: 4px; }
+#noSignal { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; background: #000a; padding: 10px; }
+#noSignal b { font-size: clamp(28px, 6vw, 54px); color: var(--bad); }
+.stale #frame { filter: grayscale(1) brightness(.45); }
+.stale #hud, .stale #mapBox canvas, .stale .rows, .stale .dbg canvas, .stale #motors { opacity: .35; }
+#hud { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px; }
+#hud div { min-width: 0; } #hud small { display: block; color: var(--dim); font-size: 12px; }
+#hud b { font-size: clamp(16px, 2vw, 25px); overflow-wrap: anywhere; line-height: 1.2; }
+canvas { display: block; width: 100%; } #map { aspect-ratio: 5 / 4; } #lidar { aspect-ratio: 1; } .chart { height: 88px; margin-bottom: 4px; }
+.rows { display: grid; grid-template-columns: minmax(0, 1fr); }
+.rows.wide { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; }
+.rows div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid #20272e; padding: 2px 0; }
+.rows span { color: var(--dim); } .rows b { font-weight: 500; text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.old b, .rows .old b { color: var(--bad); } .none b { color: var(--dim); font-weight: 400; }
+#align { font-size: 12px; color: var(--dim); margin: 6px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--dim); margin-top: 6px; }
+.k::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 5px; background: var(--c); }
+.trail { --c: #4cc3ff; } .stage { --c: #c39bff; } .block { --c: #ffb03b; } .stop { --c: #fff; } .fault { --c: #ff6b61; } .wall { --c: #4d8068; }
+.motor { display: grid; grid-template-columns: 34px 1fr 42px; gap: 8px; align-items: center; margin-top: 4px; }
+.motor i { height: 9px; background: var(--line); display: block; } .motor i i { background: var(--measured); }
+.motor.max i i { background: var(--bad); } .motor b { text-align: right; font-weight: 500; }
+#warnings p { margin: 0 0 4px; overflow-wrap: anywhere; } #warnings .bad { color: var(--bad); } #warnings .dim { color: var(--dim); }
+@media (max-width: 1100px) { section { grid-column: span 6; } #cameraBox, #mapBox { grid-column: span 12; } }
+@media (max-width: 640px) { section, #cameraBox, #mapBox { grid-column: span 12; } main { padding: 6px; gap: 6px; }
+  #run { order: 9; flex-basis: 100%; } .toggle { margin-left: auto; }
+  #hud { grid-template-columns: repeat(2, minmax(0, 1fr)); } #hud b { font-size: 19px; } }
