@@ -90,7 +90,7 @@ class Parking:
         """One picture on the way in: find_bay_centre(). Move the way to the middle of the bay."""
         if self.state != 'enter' or centre is None or abs(wrap(pose[2] - self.frame[2] - pi / 2)) > 0.5:
             return
-        if (len(self.path) - self.progress) * WAY_STEP_M < 0.35:
+        if (len(self.path) - self.progress) * WAY_STEP_M < 0.22:
             return                    # too late to move sideways without ending up askew
         along = local_points(world_points([centre], pose), self.frame)[0, 0] - self._centre(self.bay)
         shift = clamp(along, -self.config.park_correct_m, self.config.park_correct_m) - self.shift
@@ -204,7 +204,7 @@ class Parking:
             # We noticed too late: go back along the lane to where the turn begins.
             if along[0] > self._centre(self.bay) - cfg.park_radius_m - 0.02 and along[1] < 0.25:
                 heading = wrap(self.frame[2] - pose[2])
-                return -self.slowest, clamp(1.5 * heading + 1.5 * along[1], -0.4, 0.4)
+                return -cfg.park_speed, clamp(1.5 * heading + 1.5 * along[1], -0.4, 0.4)
             self.back_up = False
             return 0.0, 0.0
         inwards = self.frame[2] + pi / 2

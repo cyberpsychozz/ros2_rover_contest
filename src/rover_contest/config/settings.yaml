@@ -15,7 +15,8 @@
 # --- Both programs --------------------------------------------------------------------------
 /**:
   ros__parameters:
-    max_linear: 0.30              # speed on straights; the motors manage about 0.35
+    max_linear: 0.34              # speed on straights; the motors manage about 0.42+
+    start_linear: 0.42            # speed on the start straight before the braking zone (<= max_linear disables)
     max_angular: 0.85             # fastest turn
 
 # --- Motors and odometry ---------------------------------------------------------------------
@@ -61,14 +62,14 @@ lane_follower:
   ros__parameters:
     # --- Speed and steering ------------------------------------------------------------------
     min_linear: 0.10              # slower than this the motors do not roll smoothly
-    bend_linear: 0.20             # speed in the tightest bends
+    bend_linear: 0.22             # speed in the tightest bends
     bend_near_m: 0.55             # road ends this close ahead: drive bend_linear
-    speed_up_per_s: 0.20          # slow down at once, speed up only this fast
+    speed_up_per_s: 0.30          # slow down at once, speed up only this fast
     slow_factor: 1.85             # how much a big lane error slows the robot down
     kp: 1.40                      # steering: reaction to the lane error
     ki: 0.0
     kd: 0.18                      # steering: damping. Raise it if the robot snakes
-    lane_lost_timeout_s: 1.0      # no line seen for this long: stop
+    lane_lost_timeout_s: 1.3      # no line seen for this long: stop (< max_sensor_age_s)
     max_sensor_age_s: 1.5         # camera or lidar silent for this long: stop
     cmd_frame_id: base_link
 
@@ -104,7 +105,7 @@ lane_follower:
 
     # --- Roadwork blocks (block_gap.py) --------------------------------------------------------
     avoid_obstacles: true
-    avoid_speed_cap: 0.15         # speed beside blocks
+    avoid_speed_cap: 0.17         # speed beside blocks
     block_see_m: 0.65             # something is closer than this ahead: slow down
     block_start_m: 0.75           # start steering for the gap this far before a block
     block_approach_m: 0.25        # length of the way from the middle of the lane to the first gap. SIM
@@ -162,7 +163,7 @@ lane_follower:
     # --- Gate (gate.py) ---------------------------------------------------------------------------
     gate_before_line_m: 0.12      # stop with the bumper this far before the line; the rules allow 0.40. SIM
     gate_confirm_frames: 2        # stop line in this many pictures in a row
-    gate_slow: 0.20               # speed as soon as the flag of the closed arm is seen
+    gate_slow: 0.22               # speed as soon as the flag of the closed arm is seen
     gate_flag_px: 10              # ignore flags narrower than this
     gate_lifted_m: 0.20           # lower end of the flag above this height: the arm is up
     gate_half_width_m: 0.15       # the lidar looks for the arm this far to both sides
@@ -185,7 +186,7 @@ lane_follower:
     gate_search_start_m: 4.0      # from the last block: do not look for the gate before; it is at 7.2
     gate_search_limit_m: 9.0      # from the last block: the gate was missed
     finish_search_start_m: 1.5    # from the gate: do not look for the finish before; it is at 2.8
-    finish_distance_m: 3.6        # from the gate: squares not seen, stop here
+    finish_distance_m: 3.4        # from the gate: squares not seen, stop here
     finish_limit_m: 10.8          # from the last block, if the gate was missed too; the finish is at 9.9
     enable_parking: true          # false: drive past the bays (9 points less, about 20 s faster)
     parking_start_m: 1.7          # from the last block: do not look for the bays before; they begin at 2.4
@@ -202,7 +203,7 @@ lane_follower:
     park_scans: 4                 # lidar scans in a row that must agree on which bay is free
     park_marker_points: 5         # lidar points in a bay that make it occupied; the marker gives 9-17
     park_unclear_s: 4.0           # still unclear: stand this long, then try the near bay
-    park_speed: 0.15
+    park_speed: 0.16
     park_radius_m: 0.20           # quarter circle into the bay; 0.15 m/s / 0.20 m = 0.75 rad/s. SIM
     park_lookahead_m: 0.14        # follow the way by aiming this far ahead; shorter = sharper. SIM
     park_correct_m: 0.12          # looking into the bay, the camera may move the way sideways by this much

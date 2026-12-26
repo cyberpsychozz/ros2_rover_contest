@@ -289,6 +289,30 @@ def test_brake_zone_bars_do_not_trigger_yellow_line_guard(drive):  # noqa: F811
     drive(scenario, checkpoints=False, enable_brake_stop=True)
 
 
+def test_start_linear_boost_only_on_clear_start_straight(drive):  # noqa: F811
+    def scenario(robot):
+        image = draw_road()
+        run_frames(robot, image, count=2)
+        robot.node.bend_v = 0.42
+        robot.node.tick()
+        assert robot.speed[0] > 0.34
+        # Approaching the yellow braking zone drops cruise back to max_linear.
+        bars = image.copy()
+        for row in range(330, 415, 22):
+            bars[row:row + 10, 150:490] = YELLOW
+        run_frames(robot, bars, count=1)
+        assert robot.node.last_brake_frac >= 0.05
+        assert robot.speed[0] <= 0.34 + 1e-6
+        # After leaving start_and_brake, speed stays capped at max_linear.
+        robot.node.last_brake_frac = 0.0
+        robot.node.course.state = 'blocks'
+        robot.node.brake.reset('done')
+        robot.node.bend_v = 0.42
+        run_frames(robot, image, count=2)
+        assert robot.speed[0] <= 0.34 + 1e-6
+    drive(scenario, checkpoints=True, wait_for_green=False, enable_brake_stop=True, max_linear=0.34, start_linear=0.42)
+
+
 @pytest.mark.parametrize('stop_off_lane', [False, True])
 def test_node_stops_after_crossing_a_line_only_if_asked_to(drive, stop_off_lane):  # noqa: F811
     def scenario(robot):

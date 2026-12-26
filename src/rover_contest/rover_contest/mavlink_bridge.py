@@ -286,6 +286,7 @@ class MavlinkBridgeNode(Node):
         port = self.setting('serial_port', '/dev/ttyS3')
         baud = self.setting('baudrate', 57600)
         self.max_linear = self.setting('max_linear', 0.10)
+        self.start_linear = self.setting('start_linear', 0.0)
         self.max_angular = self.setting('max_angular', 0.30)
         self.thrust_per_ms = self.setting('thrust_per_ms', 3.5)
         self.max_thrust = self.setting('max_thrust', 0.60)
@@ -429,7 +430,7 @@ class MavlinkBridgeNode(Node):
             self.disable('explicit zero command')
             return
         if self.enabled:
-            self.last_cmd = (clamp(v, self.max_linear), clamp(w, self.max_angular), time.monotonic())
+            self.last_cmd = (clamp(v, max(self.max_linear, self.start_linear)), clamp(w, self.max_angular), time.monotonic())
 
     def disable(self, reason: str, request_hold: bool = True) -> None:
         was_enabled = self.enabled

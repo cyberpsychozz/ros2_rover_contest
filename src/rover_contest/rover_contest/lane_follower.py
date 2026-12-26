@@ -815,6 +815,7 @@ def main(args=None) -> None:
 
             self.cmd_frame_id = setting('cmd_frame_id', 'base_link')
             self.max_linear = setting('max_linear', 0.26)
+            self.start_linear = setting('start_linear', 0.0)
             # max_linear is for straights, bend_linear for the tightest bends.
             self.bend_linear = setting('bend_linear', 0.20)
             self.guard_config = config(GuardConfig)
@@ -1083,8 +1084,9 @@ def main(args=None) -> None:
             out.header.stamp = self.get_clock().now().to_msg()
             out.header.frame_id = self.cmd_frame_id
             backwards_ok = self.course is not None or self.pilot.back_from is not None
+            top_linear = max(self.max_linear, self.start_linear)
             minimum = -self.max_linear if backwards_ok else 0.0
-            out.twist.linear.x = float(clamp(v, minimum, self.max_linear))
+            out.twist.linear.x = float(clamp(v, minimum, top_linear))
             out.twist.angular.z = float(clamp(w, -self.max_angular, self.max_angular))
             self.cmd_pub.publish(out)
 
@@ -1201,8 +1203,24 @@ def main(args=None) -> None:
                 eff_error = self.last_det.error
                 ahead_blocked = False
                 w = self.pid.step(eff_error, dt)
-                v = target_linear_speed(eff_error, self.min_linear, self.max_linear, self.slow_factor)
-                target = bend_speed(self.clear_m, self.scanner.limit_m, self.bend_linear, self.max_linear,
+                in_start_stage = (
+                    self.course is not None
+                    and self.course.state == 'start_and_brake'
+                    and self.brake.state == 'armed'
+                )
+                if (
+                    in_start_stage
+                    and self.last_brake_frac < 0.05
+                    and self.course.distance_m < 1.85
+                    and self.start_linear > self.max_linear
+                ):
+                    cruise_linear = self.start_linear
+                elif in_start_stage and self.course.distance_m >= 1.85:
+                    cruise_linear = min(self.max_linear, 0.28)
+                else:
+                    cruise_linear = self.max_linear
+                v = target_linear_speed(eff_error, self.min_linear, cruise_linear, self.slow_factor)
+                target = bend_speed(self.clear_m, self.scanner.limit_m, self.bend_linear, cruise_linear,
                                     self.lane_config.bend_near_m)
                 self.bend_v = ease_speed(target, self.bend_v, dt, self.lane_config.speed_up_per_s)
                 v = min(v, self.bend_v)
