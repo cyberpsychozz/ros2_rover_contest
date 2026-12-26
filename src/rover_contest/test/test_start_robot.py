@@ -93,6 +93,40 @@ def test_recorder_gets_the_same_settings(robot, tmp_path):
     assert ':8080/runs' in robot('--practice').out
 
 
+def add_hud_key(home):
+    (home / 'hud').mkdir()
+    (home / 'hud/config.robot.json').write_text('{}')
+
+
+def test_hud_starts_and_stops_with_every_run(robot, tmp_path):
+    add_hud_key(tmp_path)
+    for mode in ('--practice', '--race'):
+        result = robot(mode)
+        assert result.returncode == 0 and 'HUD       : sending' in result.out
+        assert robot.procs.read_text().count('hud/robot_node.py') == 1      # the old one was stopped
+    line = next(x for x in result.steps.splitlines() if 'hud/robot_node.py' in x)
+    assert f'--config {tmp_path}/hud/config.robot.json' in line and 'config/track.yaml' in line
+    robot('--stop')
+    assert 'hud/robot_node.py' not in robot.procs.read_text()
+
+
+def test_hud_can_be_switched_off(robot, tmp_path):
+    add_hud_key(tmp_path)
+    result = robot('--practice', 'hud_enabled:=false')
+    assert result.returncode == 0 and 'robot_node.py' not in result.steps and 'HUD       : off' in result.out
+    robot.settings.write_text(robot.settings.read_text().replace('hud_enabled: true', 'hud_enabled: false'))
+    assert 'robot_node.py' not in robot('--race').steps
+    assert 'robot_node.py' in robot('--race', 'hud_enabled:=true').steps
+    wrong = robot('--race', 'hud_enabled:=maybe')
+    assert wrong.returncode != 0 and wrong.steps == ''
+
+
+def test_a_missing_hud_key_does_not_stop_the_start(robot):
+    result = robot('--race')
+    assert result.returncode == 0 and 'HUD       : NOT RUNNING' in result.out
+    assert 'robot_node.py' not in result.steps
+
+
 def test_another_settings_file(robot, tmp_path):
     variant = tmp_path / 'fast.yaml'
     variant.write_text(robot.settings.read_text())

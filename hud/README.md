@@ -56,7 +56,11 @@ read the passcode and the pictures.
 ## Robot
 
 New dependencies: none. It uses `rclpy`, `cv_bridge`, OpenCV, NumPy and PyYAML, which the race code already needs.
-Copy only `robot_node.py`, `sender.py`, `wsclient.py` and `config.robot.json`, for example to `~/hud`.
+`tools/start_robot.sh` starts and stops it with every run. It uses the code from the repository and needs only
+the key file on the robot: `~/hud/config.robot.json`. To turn it off: `hud_enabled: false` in `settings.yaml`, or
+`hud_enabled:=false` for one start.
+
+To run it by hand without the repository, copy only `robot_node.py`, `sender.py`, `wsclient.py` and `config.robot.json`, for example to `~/hud`.
 `--track` must point to the robot's own copy of `track.yaml`, and the ROS domain must match `start_robot.sh` (69).
 
 ```bash

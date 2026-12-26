@@ -52,6 +52,11 @@ run_recorder:
     record_warn_free_gb: 2.0      # less free disk: warn at the start
     record_min_free_gb: 0.3       # less free disk: do not record, so the robot's disk never fills up
 
+# --- HUD: live data for the web page (hud/robot_node.py) ---------------------------------------
+hud:
+  ros__parameters:
+    hud_enabled: true             # start_robot.sh starts and stops it with every run. false: no HUD
+
 lane_follower:
   ros__parameters:
     # --- Speed and steering ------------------------------------------------------------------

@@ -2,7 +2,7 @@
 # Start the rover software on the robot (Orange Pi). Run it on the robot, or from the Mac via ssh.
 #
 #   base          lidar, camera, MAVLink bridge: started once, then left running
-#   driving code  lane_follower, live view, recorder: restarted every time
+#   driving code  lane_follower, live view, recorder, HUD: restarted every time
 #
 # Starting never switches the motors on. Only `--go` does.
 set -eo pipefail
@@ -14,7 +14,7 @@ LOG_DIR="${ROVER_LOG_DIR:-/tmp}"      # tests replace this
 BASE_ID_FILE="$LOG_DIR/rover_base.id" # what the running base was started from
 
 # Patterns for pgrep -f. They match running programs, not an editor with the file open.
-DRIVER_PROCESSES='ros2 launch .*(checkpoints|lane)\.launch\.py|lib/rover_contest/lane_follower|python3 .*tools/(live_view|record_run|run_archive)\.py'
+DRIVER_PROCESSES='ros2 launch .*(checkpoints|lane)\.launch\.py|lib/rover_contest/lane_follower|python3 .*tools/(live_view|record_run|run_archive)\.py|python3 .*hud/robot_node\.py'
 BASE_PROCESSES='ros2 launch .*(base|sllidar_c1_launch)(\.launch)?\.py|lib/rover_contest/mavlink_bridge|v4l2_camera_node|sllidar_node'
 
 usage() {
@@ -40,6 +40,20 @@ USAGE
 }
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
+
+# Value of a true/false setting: name:=value on the command line wins over the settings file.
+switched_on() {
+  local value arg
+  value="$(awk -v name="$1:" '$1 == name {print $2}' "$SETTINGS")"
+  for arg in "${LAUNCH_ARGS[@]}"; do
+    [[ "$arg" != "$1:="* ]] || value="${arg#*:=}"
+  done
+  case "${value:-true}" in
+    true|True)   echo true ;;
+    false|False) echo false ;;
+    *) fail "$1 must be true or false, not '$value'" ;;
+  esac
+}
 
 MODE=""
 ACTION=start
@@ -87,6 +101,7 @@ if [[ "$ACTION" == start ]]; then
     grep -Eq "^ +${arg%%:=*}:" "$SETTINGS" || grep -q "'${arg%%:=*}'" "$LAUNCH_DIR/lane.launch.py" \
       || fail "there is no setting '${arg%%:=*}' in $SETTINGS"
   done
+  HUD="$(switched_on hud_enabled)"
 fi
 
 # shellcheck source=tools/robot-env.bash
@@ -196,6 +211,18 @@ if $RECORD; then
     --options="${OPTIONS% }" --base-commit="$(tail -n1 "$BASE_ID_FILE")" \
     --settings="$SETTINGS" --logs="$LOG_DIR" "${LAUNCH_ARGS[@]}"
 fi
+# The HUD only listens. Whatever goes wrong with it is a warning and never stops the start.
+HUD_NOTE="off (hud_enabled)"
+if $HUD; then
+  HUD_KEY="$HOME/hud/config.robot.json"     # secret, so it is not in the repository
+  if [[ -f "$HUD_KEY" ]]; then
+    HUD_NOTE="sending to the server, log: $LOG_DIR/hud.log"
+    start "$LOG_DIR/hud.log" python3 -u "$REPO_DIR/hud/robot_node.py" --config "$HUD_KEY" \
+      --track "$REPO_DIR/src/rover_contest/config/track.yaml"
+  else
+    HUD_NOTE="NOT RUNNING: no key file $HUD_KEY, see hud/README.md"
+  fi
+fi
 
 step "Waiting for lidar, camera and Pixhawk"
 ready base || fail "the base is not ready, see MISSING above. Fix it and run again with --restart-base"
@@ -204,6 +231,10 @@ ready driver || { tail -n 15 "$LOG_DIR/lane.log"; fail "the driving code did not
 if $RECORD && ! running 'python3 .*tools/record_run\.py'; then
   tail -n 5 "$LOG_DIR/record_run.log"
   echo "WARNING: THE RECORDER IS NOT RUNNING"
+fi
+if [[ "$HUD_NOTE" == sending* ]] && ! running 'python3 .*hud/robot_node\.py'; then
+  tail -n 5 "$LOG_DIR/hud.log" || true
+  HUD_NOTE="NOT RUNNING, see $LOG_DIR/hud.log. Driving is not affected"
 fi
 
 step "Ready"
@@ -223,4 +254,5 @@ if $RECORD; then
 fi
 echo "Disk free : $(df -h "$HOME" | awk 'NR==2 {print $4}')"
 echo "Live view : http://$(hostname -I | awk '{print $1}'):8080"
+echo "HUD       : $HUD_NOTE"
 echo "Logs      : $LOG_DIR/{sllidar,base,lane,live_view,record_run}.log"

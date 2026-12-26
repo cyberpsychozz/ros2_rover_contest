@@ -217,7 +217,7 @@ class RunRecorder(Node):
             return
         try:
             (run_dir / 'logs').mkdir(exist_ok=True)
-            for name in ('lane', 'base', 'sllidar', 'record_run', 'live_view'):
+            for name in ('lane', 'base', 'sllidar', 'record_run', 'live_view', 'hud'):
                 path = self.logs / f'{name}.log'
                 if path.is_file():
                     with open(path, 'rb') as f:
