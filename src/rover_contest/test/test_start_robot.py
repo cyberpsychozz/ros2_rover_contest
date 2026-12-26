@@ -89,7 +89,9 @@ def test_recorder_gets_the_same_settings(robot, tmp_path):
     line = next(x for x in steps.splitlines() if 'record_run.py' in x)
     assert f'{tmp_path}/runs' in line and f'--settings={robot.settings}' in line and line.endswith('record_raw_fps:=5')
     assert f'--logs={tmp_path}' in line
-    assert f'--runs {tmp_path}/runs' in next(x for x in steps.splitlines() if 'live_view.py' in x)
+    view = next(x for x in steps.splitlines() if 'live_view.py' in x)
+    assert f'--runs {tmp_path}/runs' in view and f'--settings {robot.settings}' in view
+    assert view.endswith('record_raw_fps:=5')
     assert ':8080/runs' in robot('--practice').out
 
 

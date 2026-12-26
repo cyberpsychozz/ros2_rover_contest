@@ -32,6 +32,7 @@ The repository is split into two independent stacks. When changing one, don't br
   - `src/rover_contest/rover_contest/geometry.py` — measured facts (robot size, lane width, camera position)
   - `lane_thresholds.yaml` — detector thresholds calibrated for the real track
   - `tools/tune_lane.py`, `tools/auto_tune_lane.py`, `tools/live_view.py`, `tools/save_frames.py` — threshold tuning, camera/lidar viewing, and frame saving
+  - `tools/live_page.py` — web side of `live_view.py` (newest picture only, shows its age, no ROS inside); `tools/view_check.py` — measures view and driving before/after a change
   - `tools/record_run.py`, `tools/run_archive.py` — one folder per driving attempt in `~/runs` (telemetry, lidar, pictures, logs, settings used); download it as one zip from `http://<robot>:8080/runs`
   - `datasets/hand_walk/` — a recorded full lap of the real track (`hand_walk.mp4`, `hand_walk.tgz`)
 

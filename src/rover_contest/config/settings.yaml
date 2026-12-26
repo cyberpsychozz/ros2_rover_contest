@@ -53,6 +53,14 @@ run_recorder:
     record_warn_free_gb: 2.0      # less free disk: warn at the start
     record_min_free_gb: 0.3       # less free disk: do not record, so the robot's disk never fills up
 
+# --- Live view: http://<robot>:8080 (tools/live_view.py) -----------------------------------------
+# It receives pictures only while a browser has the page open.
+live_view:
+  ros__parameters:
+    live_view_fps: 10.0           # most pictures per second, for all browsers together
+    live_view_jpeg_quality: 70    # 1..100; lower = less data on a weak Wi-Fi
+    live_view_idle_s: 3.0         # page closed for this long: stop receiving pictures
+
 # --- HUD: live data for the web page (hud/robot_node.py) ---------------------------------------
 hud:
   ros__parameters:

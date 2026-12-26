@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Lightweight browser viewer for lane_follower debug camera + top-down LiDAR scan.
 
-Serves a combined MJPEG stream at http://<host>:8080/ so you can watch what the
-robot sees from any laptop/phone browser without RViz or X11 forwarding.
+Open http://<host>:8080/ to watch what the robot sees from any laptop/phone browser without RViz or
+X11 forwarding. "Camera" is the newest camera picture. "Detected lines" is /lane_follower/debug_image,
+which comes at most 5 times a second and often gets lost on the way (it is large and sent only once).
+It only listens. While no browser is watching it receives nothing, so it costs the driving nothing.
+The web side is live_page.py.
 http://<host>:8080/runs lists the recordings; each one can be downloaded as one zip file.
 """
 import argparse
-import http.server
 import json
 import math
-import threading
 import time
 from pathlib import Path
 
@@ -17,12 +18,21 @@ import cv2 as cv
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image, LaserScan
 from std_msgs.msg import String
 
-import run_archive
+from live_page import VIEWS, Pictures, read_config, serve
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+SETTINGS = REPO_DIR / 'src/rover_contest/config/settings.yaml'
+TOPICS = {'camera': '/camera/image_raw', 'lines': '/lane_follower/debug_image'}
+CLOCK_ODD_S = 30.0      # a picture that just arrived cannot be older: its time stamp is unusable
+# Keep only the newest message and never ask the sender to repeat a lost one.
+NEWEST_ONLY = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 
 def draw_lidar_panel(
@@ -85,126 +95,78 @@ def scan_msg_to_xy(msg: LaserScan) -> np.ndarray:
 
 
 class LiveViewNode(Node):
-    def __init__(self) -> None:
+    def __init__(self, config) -> None:
         super().__init__('live_view')
         self.bridge = CvBridge()
-        self.lock = threading.Lock()
-        self.cam_frame: np.ndarray | None = None
-        self.scan_xy: np.ndarray | None = None
+        self.scan: LaserScan | None = None
         self.status: dict = {}
-        self.latest_jpeg: bytes | None = None
+        self.pictures = Pictures(self.render, config)
+        self.listening: dict[str, list] = {}        # view -> subscriptions, only while somebody watches
+        self.create_timer(0.2, self.follow_viewers)
 
-        self.create_subscription(Image, '/lane_follower/debug_image', self.on_image, qos_profile_sensor_data)
-        self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
-        self.create_subscription(String, '/lane/status', self.on_status, 10)
+    def follow_viewers(self) -> None:
+        """Subscribe when a browser opens a view and unsubscribe when it is gone."""
+        for view in VIEWS:
+            watched = self.pictures.watched(view)
+            if watched and view not in self.listening:
+                # raw=True hands over undecoded bytes. Only pictures that are really shown get decoded.
+                self.listening[view] = [
+                    self.create_subscription(Image, TOPICS[view], lambda data, v=view: self.on_image(v, data),
+                                             NEWEST_ONLY, raw=True),
+                    self.create_subscription(LaserScan, '/scan', self.on_scan, NEWEST_ONLY),
+                    self.create_subscription(String, '/lane/status', self.on_status, NEWEST_ONLY)]
+            elif not watched and view in self.listening:
+                for subscription in self.listening.pop(view):
+                    self.destroy_subscription(subscription)
+                self.pictures.forget(view)
+        if not self.listening:
+            self.scan, self.status = None, {}
 
-    def on_image(self, msg: Image) -> None:
-        try:
-            img = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
-        except Exception:
-            return
-        with self.lock:
-            self.cam_frame = img
+    def on_image(self, view: str, data: bytes) -> None:
+        self.pictures.put(view, (data, time.time()))
 
     def on_scan(self, msg: LaserScan) -> None:
-        if msg.ranges and msg.angle_increment > 0:
-            xy = scan_msg_to_xy(msg)
-            with self.lock:
-                self.scan_xy = xy
+        self.scan = msg
 
     def on_status(self, msg: String) -> None:
         try:
             data = json.loads(msg.data)
-        except Exception:
+        except ValueError:
             return
-        with self.lock:
+        if isinstance(data, dict):
             self.status = data
 
-    def render(self) -> np.ndarray:
-        with self.lock:
-            cam = None if self.cam_frame is None else self.cam_frame.copy()
-            xy = None if self.scan_xy is None else self.scan_xy.copy()
-            st = dict(self.status)
-
-        if cam is None:
-            cam = np.full((480, 640, 3), (30, 30, 30), dtype=np.uint8)
-            cv.putText(cam, 'Waiting for /lane_follower/debug_image...', (40, 240),
-                       cv.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
-        elif cam.shape[:2] != (480, 640):
+    def render(self, _view: str, received: tuple[bytes, float]) -> tuple[np.ndarray, float]:
+        """Runs in a web server thread, so it never holds up receiving."""
+        data, arrived = received
+        msg = deserialize_message(data, Image)
+        cam = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+        taken = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+        if not 0 <= arrived - taken < CLOCK_ODD_S:
+            taken = arrived
+        if cam.shape[:2] != (480, 640):
             cam = cv.resize(cam, (640, 480))
-
-        is_blocked = st.get('reason') == 'obstacle'
-        lidar = draw_lidar_panel(xy, width=480, height=480, is_blocked=is_blocked)
-        combined = np.hstack((cam, lidar))
+        scan, st = self.scan, self.status
+        xy = scan_msg_to_xy(scan) if scan and scan.ranges and scan.angle_increment > 0 else None
+        combined = np.hstack((cam, draw_lidar_panel(xy, is_blocked=st.get('reason') == 'obstacle')))
 
         # Status bar along the bottom of the camera side
         bar = f"v={st.get('v', '-')}  w={st.get('w', '-')}  err={st.get('error', '-')}  rows={st.get('rows', '-')}  reason={st.get('reason', '') or 'ok'}"
         cv.rectangle(combined, (0, 452), (640, 480), (20, 20, 20), -1)
         cv.putText(combined, bar, (8, 472), cv.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 255), 1)
-        return combined
+        return combined, taken
 
 
-def make_handler(node: LiveViewNode, runs_dir: Path):
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, _fmt, *_args):
+def save_picture(node: LiveViewNode, path: str) -> None:
+    end = time.monotonic() + 4.0
+    while time.monotonic() < end:
+        shot = node.pictures.get('camera', wait_s=0.0)
+        if shot and node.scan is not None:
+            Path(path).write_bytes(shot.jpeg)
+            print(f'Saved {path}')
             return
-
-        def do_GET(self):
-            if self.path == '/runs' or self.path.startswith('/runs/'):
-                run_archive.handle(self, runs_dir)
-                return
-
-            if self.path == '/' or self.path.startswith('/index'):
-                html = (
-                    '<!doctype html><html><head><meta charset="utf-8">'
-                    '<title>Rover Live View</title>'
-                    '<style>body{margin:0;background:#111;display:flex;justify-content:center;align-items:center;height:100vh}'
-                    'img{max-width:100%;max-height:100%;border:1px solid #333}'
-                    'a{position:fixed;top:8px;right:12px;color:#6cf;font:16px sans-serif}'
-                    '</style></head><body><img src="/stream.mjpg"><a href="/runs">Runs</a></body></html>'
-                ).encode('utf-8')
-                self.send_response(200)
-                self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.send_header('Content-Length', str(len(html)))
-                self.end_headers()
-                self.wfile.write(html)
-                return
-
-            if self.path.startswith('/stream'):
-                self.send_response(200)
-                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
-                self.end_headers()
-                try:
-                    while True:
-                        frame = node.render()
-                        ok, jpg = cv.imencode('.jpg', frame, [int(cv.IMWRITE_JPEG_QUALITY), 80])
-                        if not ok:
-                            time.sleep(0.05)
-                            continue
-                        data = jpg.tobytes()
-                        self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '
-                                         + str(len(data)).encode() + b'\r\n\r\n' + data + b'\r\n')
-                        time.sleep(0.1)
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-
-            if self.path.startswith('/snapshot'):
-                frame = node.render()
-                ok, jpg = cv.imencode('.jpg', frame, [int(cv.IMWRITE_JPEG_QUALITY), 85])
-                if not ok:
-                    self.send_error(500)
-                    return
-                data = jpg.tobytes()
-                self.send_response(200)
-                self.send_header('Content-Type', 'image/jpeg')
-                self.send_header('Content-Length', str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
-
-            self.send_error(404)
-
-    return Handler
+        rclpy.spin_once(node, timeout_sec=0.05)
+    raise SystemExit('No picture or no lidar scan within 4 s')
 
 
 def main():
@@ -212,34 +174,26 @@ def main():
     parser.add_argument('--host', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=8080)
     parser.add_argument('--runs', default='~/runs', help='Folder of record_run.py, offered at /runs')
-    parser.add_argument('--save', default='', help='Save a single combined frame to path and exit')
-    args = parser.parse_args()
+    parser.add_argument('--save', default='', help='Save a single combined picture (JPEG) to path and exit')
+    parser.add_argument('--settings', type=Path, default=SETTINGS, help='Block live_view of this file is used')
+    args, others = parser.parse_known_args()
+    given = [arg for arg in others if ':=' in arg]      # name:=value, as for start_robot.sh
 
-    rclpy.init()
-    node = LiveViewNode()
-    if args.save:
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < 4.0:
-            rclpy.spin_once(node, timeout_sec=0.1)
-            with node.lock:
-                if node.cam_frame is not None and node.scan_xy is not None:
-                    break
-        cv.imwrite(args.save, node.render())
-        print(f'Saved {args.save}')
-        node.destroy_node()
-        rclpy.shutdown()
-        return
-
-    server = http.server.ThreadingHTTPServer((args.host, args.port), make_handler(node, Path(args.runs).expanduser()))
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    print(f'Live view running at http://{args.host}:{args.port}/  (Ctrl+C to stop)', flush=True)
+    rclpy.init(args=[arg for arg in others if arg not in given])
+    node = LiveViewNode(read_config(args.settings, given))
+    server = None
     try:
+        if args.save:
+            save_picture(node, args.save)
+            return
+        server = serve(node.pictures, Path(args.runs).expanduser(), args.host, args.port)
+        print(f'Live view running at http://{args.host}:{args.port}/  (Ctrl+C to stop)', flush=True)
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        server.shutdown()
+        if server:
+            server.shutdown()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
