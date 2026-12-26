@@ -55,7 +55,7 @@ class LaneDetector:
         yellow_h_max: int = 30,
         yellow_s_min: int = 60,
         yellow_v_min: int = 100,
-        white_s_max: int = 38,
+        white_s_max: int = 58,
         white_v_min: int = 155,
         white_min_dv: int = 30,
         min_road_run_px: int = 60,
@@ -103,7 +103,8 @@ class LaneDetector:
         )
         white = (
             (ch_s <= self.white_s_max) & (ch_v >= self.white_v_min)
-            & (rb <= 25) & (rb >= -25)
+            & (rb <= 55) & (rb >= -30)
+            & ~yellow
         )
         return yellow, white
 
@@ -190,7 +191,7 @@ class LaneDetector:
                 cand = xs[road_row[xs - 1] & ((csum[xs + 5] - csum[xs]) >= 3) & jump]
                 if len(cand):
                     if self.use_width_prior and left_x is not None:
-                        near = cand[(cand >= left_x + MIN_WIDTH_FRAC * exp_w) & (cand <= left_x + 1.35 * exp_w)]
+                        near = cand[(cand >= left_x + MIN_WIDTH_FRAC * exp_w) & (cand <= left_x + 1.85 * exp_w)]
                         if len(near):
                             right_x = int(near[0])
                     else:
@@ -201,7 +202,7 @@ class LaneDetector:
             has_white = right_x is not None
             if has_yellow and has_white:
                 width = right_x - left_x
-                if MIN_WIDTH_FRAC * exp_w <= width <= 1.35 * exp_w:
+                if MIN_WIDTH_FRAC * exp_w <= width <= 1.85 * exp_w:
                     mid = 0.5 * (left_x + right_x)
                     weight = 2.0
                     both_edges_rows += 1
@@ -881,10 +882,11 @@ def main(args=None) -> None:
             self.last_brake_frac = 0.0
             self.control_enabled = False
             self.last_report = 0.0
+            self.last_debug_pub = 0.0
 
             self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
             self.status_pub = self.create_publisher(String, '/lane/status', 10)
-            self.debug_pub = self.create_publisher(Image, '/lane_follower/debug_image', 1)
+            self.debug_pub = self.create_publisher(Image, '/lane_follower/debug_image', qos_profile_sensor_data)
 
             self.create_subscription(Image, '/camera/image_raw', self.on_image, qos_profile_sensor_data)
             self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
@@ -920,7 +922,15 @@ def main(args=None) -> None:
             pose = self.short_pose.pose if odom_fresh else None
             scan_fresh = self.scan_mono is not None and now - self.scan_mono < 0.5
             scan = self.scan if scan_fresh else np.empty((0, 2))
-            self.yellow_points = self.yellow_memory.update(hide_blocks(view.yellow, scan), pose, now)
+            in_brake_zone = self.control_enabled and (
+                self.brake.state in ('approach', 'holding')
+                or (self.brake.state == 'armed' and self.last_brake_frac >= 0.10)
+            )
+            if in_brake_zone:
+                self.yellow_memory = LineMemory(self.lane_config)
+                self.yellow_points = np.empty((0, 2))
+            else:
+                self.yellow_points = self.yellow_memory.update(hide_blocks(view.yellow, scan), pose, now)
             self.white_points = self.white_memory.update(hide_blocks(view.white, scan), pose, now)
             if pose is not None:
                 self.pilot.move(pose)
@@ -1061,11 +1071,12 @@ def main(args=None) -> None:
                 crossed = line_crossed(self.yellow_points, self.white_points)
                 self.off_lane.update(crossed, det.both_edges_rows, now)
             self.last_det = det
-            if self.debug_pub.get_subscription_count() > 0:
+            if self.debug_pub.get_subscription_count() > 0 and now - self.last_debug_pub >= 0.20:
                 vis = self.detector.annotate(bgr, det)
                 out = self.bridge.cv2_to_imgmsg(vis, encoding='bgr8')
                 out.header = msg.header
                 self.debug_pub.publish(out)
+                self.last_debug_pub = now
 
         def publish_cmd(self, v: float, w: float) -> None:
             out = TwistStamped()

@@ -52,6 +52,7 @@ def _create_nodes(context):
                 'use_sim_time': False,
                 'video_device': argument('video_device'),
                 'image_size': [640, 480],
+                'output_encoding': 'yuv422_yuy2',
                 'camera_frame_id': 'camera_optical_frame',
             }],
             remappings=[

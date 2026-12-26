@@ -204,7 +204,7 @@ if $CHECKPOINTS; then
 else
   start "$LOG_DIR/lane.log" ros2 launch rover_contest lane.launch.py "${DRIVE_ARGS[@]}"
 fi
-start "$LOG_DIR/live_view.log" python3 "$REPO_DIR/tools/live_view.py" --port 8080 --runs "$HOME/runs"
+start "$LOG_DIR/live_view.log" nice -n 10 python3 "$REPO_DIR/tools/live_view.py" --port 8080 --runs "$HOME/runs"
 if $RECORD; then
   # nice: when the processor is busy, driving goes first.
   start "$LOG_DIR/record_run.log" nice -n 10 python3 "$REPO_DIR/tools/record_run.py" "$HOME/runs" \

@@ -89,7 +89,8 @@ class GateStop:
         arm_m = self.line_m + LINE_TO_ARM_M
         depth = max(0.15, arm_m - CAMERA_X_M)
         closed = self._arm_in_scan(scan, arm_m) is not None or (
-            flag is not None and flag.height(depth) < cfg.gate_lifted_m and abs(flag.left(depth, px_per_m)) < 0.30)
+            flag is not None and flag.height(depth) < cfg.gate_lifted_m
+            and abs(flag.left(depth, px_per_m)) < cfg.gate_half_width_m)
         if closed:
             self.closed_frames += 1
             self.was_closed |= self.closed_frames >= 2

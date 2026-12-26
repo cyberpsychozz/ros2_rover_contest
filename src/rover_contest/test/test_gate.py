@@ -100,6 +100,17 @@ def test_lidar_alone_keeps_the_gate_closed():
     assert robot.run(1.5, None) == 'done'
 
 
+def test_open_vertical_arm_at_the_post_does_not_keep_gate_closed():
+    robot = Approach()
+    assert robot.run(5.0, CLOSED) == 'holding'
+    depth = robot.line_m + 0.40 - 0.065
+    # Lifted arm standing vertically on the right gate post: low height, outside gate_half_width_m.
+    post_flag = Flag(-0.20 * PX / depth, (0.103 - 0.05) * 24.8 / 0.103 / depth, 18)
+    assert post_flag.height(depth) < 0.10
+    assert abs(post_flag.left(depth, PX)) == pytest.approx(0.20, abs=0.01)
+    assert robot.run(1.5, post_flag) == 'done'
+
+
 def test_line_not_seen_is_worked_out_from_the_arm():
     robot = Approach(line_m=0.70)
     arm = np.array([[1.05, y] for y in (0.05, 0.06, 0.07)])

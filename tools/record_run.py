@@ -140,7 +140,7 @@ class RunRecorder(Node):
         self.create_subscription(String, '/mavlink/status', self.on_mav, 20)
         self.create_subscription(TwistStamped, '/cmd_vel', self.on_cmd, 20)
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
-        self.create_subscription(Image, '/lane_follower/debug_image', self.on_debug, 1)
+        self.create_subscription(Image, '/lane_follower/debug_image', self.on_debug, qos_profile_sensor_data)
         self.create_subscription(Image, '/camera/image_raw', self.on_raw, qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.create_timer(0.2, self.check_state)

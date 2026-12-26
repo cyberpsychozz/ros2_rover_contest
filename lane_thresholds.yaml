@@ -1,7 +1,7 @@
 lane_follower:
   ros__parameters:
-    roi_y_start: 278
-    roi_y_end: 318
+    roi_y_start: 248
+    roi_y_end: 288
     roi_y_step: 10
     road_h_min: 72
     road_h_max: 135
@@ -13,7 +13,7 @@ lane_follower:
     yellow_h_max: 30
     yellow_s_min: 60
     yellow_v_min: 100
-    white_s_max: 38
+    white_s_max: 58
     white_v_min: 155
     white_min_dv: 30
     min_road_run_px: 60
@@ -21,6 +21,6 @@ lane_follower:
     max_gap_px: 220
     target_offset_px: 0.0
     yellow_r_minus_b: 45
-    lane_width_k: 7.131
-    lane_width_y0: 245.4
+    lane_width_k: 6.830
+    lane_width_y0: 214.2
     use_width_prior: true

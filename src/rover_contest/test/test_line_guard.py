@@ -275,6 +275,20 @@ def test_line_guard_wins_over_the_gap_at_the_line(drive):  # noqa: F811
     drive(scenario, **NO_COURSE)
 
 
+def test_brake_zone_bars_do_not_trigger_yellow_line_guard(drive):  # noqa: F811
+    def scenario(robot):
+        image = draw_road()
+        for row in range(330, 415, 22):
+            image[row:row + 10, 150:490] = YELLOW
+        robot.enable()
+        robot.node.yellow_memory.update(straight_line(0.02, start=0.20, end=0.40), (0.0, 0.0, 0.0), robot.clock.now)
+        run_frames(robot, image, count=2)
+        assert robot.node.last_brake_frac >= 0.15
+        assert len(robot.node.yellow_points) == 0
+        assert robot.status['guard'] == 0.0
+    drive(scenario, checkpoints=False, enable_brake_stop=True)
+
+
 @pytest.mark.parametrize('stop_off_lane', [False, True])
 def test_node_stops_after_crossing_a_line_only_if_asked_to(drive, stop_off_lane):  # noqa: F811
     def scenario(robot):

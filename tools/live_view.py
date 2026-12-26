@@ -94,7 +94,7 @@ class LiveViewNode(Node):
         self.status: dict = {}
         self.latest_jpeg: bytes | None = None
 
-        self.create_subscription(Image, '/lane_follower/debug_image', self.on_image, 1)
+        self.create_subscription(Image, '/lane_follower/debug_image', self.on_image, qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.create_subscription(String, '/lane/status', self.on_status, 10)
 
