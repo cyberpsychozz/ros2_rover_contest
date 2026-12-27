@@ -20,6 +20,19 @@ RECORDING = Path.home() / 'recording'
 SWITCH, PORT, SEEN = Path('/tmp/fake_switch'), Path('/dev/ttyS3'), Path('/tmp/fake_pixhawk.json')
 
 
+def turning(w: float, kept: float, wanted: float, rolling: bool, dt: float) -> tuple:
+    """The turn as in run_20261228_033354: push builds up until the wheels break loose, and is kept while standing."""
+    kept += 176 * (wanted - w) * dt
+    push = kept + 120 * wanted + 80 * (wanted - w)
+    if rolling:
+        goal = push / 350
+    elif abs(push) < (430 if abs(w) < 0.02 else 330):
+        goal = 0.0
+    else:
+        goal = math.copysign(abs(push) - 330, push) / 230
+    return w + (goal - w) * min(1, dt / 0.15), kept
+
+
 def pixhawk() -> None:
     from rover_contest import mavlink_bridge as mav
     ours, theirs = pty.openpty()
@@ -29,7 +42,7 @@ def pixhawk() -> None:
     SWITCH.write_text('on')
     seq, buffer, mode = 0, bytearray(), 4
     x = y = yaw = v = w = 0.0
-    thrust = turn = 0.0
+    thrust = turn = kept = 0.0
     told, last, beat = 0.0, time.monotonic(), 0.0
 
     def send(msgid: int, payload: bytes) -> None:
@@ -53,7 +66,10 @@ def pixhawk() -> None:
         armed = SWITCH.read_text().strip() == 'on'
         drives = armed and mode == mav.ROVER_MODE_GUIDED and now - told < 1.0
         v += ((thrust * 2.0 if drives else 0.0) - v) * min(1, dt / 0.3)
-        w += ((turn if drives else 0.0) - w) * min(1, dt / 0.15)
+        if drives:
+            w, kept = turning(w, kept, turn, abs(v) > 0.05, min(dt, 0.05))
+        else:
+            w, kept = 0.0, 0.0
         yaw = mav.wrap_angle(yaw + w * dt)
         x, y = x + v * math.cos(yaw) * dt, y + v * math.sin(yaw) * dt
         ms = int(now * 1000) & 0xFFFFFFFF

@@ -65,6 +65,37 @@ def explain(problems: list) -> str:
     return '; '.join(p for p in problems if 'mode=' not in p) or 'the Pixhawk did not accept the start'
 
 
+class TurnMemory:
+    """Cancels the turn that the Pixhawk still "remembers" after the slider is back in the middle.
+
+    Its turn controller adds up what is missing (wanted minus real turn) until the wheels break loose, and keeps that
+    while the robot stands. The next turn the other way first had to use it up (4.4 s instead of 1.7 s on 28.12), and
+    driving off straight became a curve. Here we add up the same thing and ask for a little turn against it: too little
+    to move the standing robot, but it empties the memory. Only for the sliders, the race code never comes here.
+    """
+    LIMIT = 2.3         # rad. Even if the Pixhawk remembers nothing, this much cannot turn the standing robot
+    ROLLING_S = 1.0     # rolling wheels need no such push: what we counted fades this fast
+
+    def __init__(self, strength: float, max_turn: float) -> None:
+        self.strength, self.max_turn = strength, max_turn       # strength 0 = off
+        self.stored, self.at = 0.0, None
+
+    def step(self, wanted: float, real: float | None, rolling: bool, now: float) -> float:
+        dt = 0.0 if self.at is None else min(max(now - self.at, 0.0), 0.2)
+        self.at = now
+        if real is None:        # without the real turn we would only guess
+            self.stored = 0.0
+            return wanted
+        out = wanted
+        if wanted * self.stored <= 0:       # never against a turn to the same side
+            out = max(-self.max_turn, min(self.max_turn, wanted - self.strength * self.stored))
+        self.stored += (out - real) * dt
+        if rolling:
+            self.stored *= max(0.0, 1 - dt / self.ROLLING_S)
+        self.stored = max(-self.LIMIT, min(self.LIMIT, self.stored))
+        return out
+
+
 class Control(threading.Thread):
     """Long jobs run in this thread one after the other. Stop and the sliders never wait for them.
 
@@ -82,6 +113,7 @@ class Control(threading.Thread):
         self.cancel = False         # Stop was pressed after the last accepted job
         self.sticks = (0.0, 0.0)
         self.sticks_at = -math.inf
+        self.memory = TurnMemory(0.0, 0.0)      # a new one for every manual drive
 
     # ---- called from other threads, all return at once ----
     def command(self, data: dict) -> None:
@@ -139,7 +171,7 @@ class Control(threading.Thread):
         if abs(turn) > 0.04:
             # Linear: slider at n% = n% of the turn speed. To the right = clockwise = negative in ROS.
             w = -turn * self.set['hud_manual_max_turn']
-        return v, w
+        return v, self.memory.step(w, self.robot.turn_rate(), v != 0, self.clock())
 
     def tick(self) -> None:
         """Keep up with what the bridge says: the start can also come from the terminal, and it can stop by itself."""
@@ -279,6 +311,7 @@ class Control(threading.Thread):
         self.robot.stop_driver()
         alone = self._wait(lambda: self.robot.other_drivers() == 0, 8.0)
         self.sticks, self.sticks_at = (0.0, 0.0), -math.inf
+        self.memory = TurnMemory(self.set['hud_manual_unturn'], self.set['hud_manual_max_turn'])
         if not alone or not self._motors_on('manual'):
             why = self.note if alone else 'the race code did not stop'
             self._prepare({})

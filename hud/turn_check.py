@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-runs = [Path(p) for p in sys.argv[1:]] or sorted((Path.home() / 'runs').glob('run_*/telemetry.jsonl'))[-3:]
+runs = [Path(p) for p in sys.argv[1:]] or sorted((Path.home() / 'runs').glob('run_[0-9]*/telemetry.jsonl'))[-3:]
 for path in runs:
     print(f'== {path.parent.name}\n    time  wanted v     w | real v     w    yaw | motors')
     last, start, lines = {}, None, 0
@@ -17,6 +17,8 @@ for path in runs:
             row = json.loads(line)
         except ValueError:
             continue        # the last line of a run that was cut off
+        if 'topic' not in row or 'data' not in row:
+            continue        # a remark of the recorder
         last[row['topic']] = row['data']
         start = row['t'] if start is None else start
         cmd, odom = last.get('/cmd_vel'), last.get('/odom')

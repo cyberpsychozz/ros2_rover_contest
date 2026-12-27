@@ -140,6 +140,10 @@ class RemoteNode(HudNode):
         }
         return [name for name, ok in good.items() if not ok]
 
+    def turn_rate(self) -> float | None:
+        odom = self.latest('odom', 0.3)
+        return None if odom is None else odom['w']
+
     def steady(self) -> bool:
         poses = list(self.poses)
         if len(poses) < 5 or poses[-1][0] - poses[0][0] < 0.8:

@@ -1,4 +1,5 @@
 """Run from the hud folder:  python -m pytest tests/test_control.py"""
+import math
 import stat
 import sys
 from pathlib import Path
@@ -6,9 +7,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from control import Control, OwnerCode, code_proof
+from control import Control, OwnerCode, TurnMemory, code_proof
 
-SETTINGS = {'hud_manual_min_speed': 0.1, 'hud_manual_max_speed': 0.42, 'hud_manual_max_turn': 0.85,
+SETTINGS = {'hud_manual_min_speed': 0.1, 'hud_manual_max_speed': 0.42, 'hud_manual_max_turn': 0.85, 'hud_manual_unturn': 0.88,
             'hud_drive_timeout_s': 0.4, 'hud_manual_idle_s': 60.0, 'hud_zero_wait_s': 3.0, 'hud_prepare_tries': 3}
 
 
@@ -27,6 +28,7 @@ class FakeRobot:
     def problems(self): return [] if self.switch else ['Rover is Disarmed']
     def missing(self): return self.absent
     def steady(self): return self.still
+    def turn_rate(self): return None
     def pixhawk_mode(self): return self.mode
     def running_mode(self): return None
     def zero(self): self.log.append('zero')
@@ -217,6 +219,93 @@ def test_a_bug_in_a_job_switches_the_motors_off(made):
     robot.request_guided = lambda: 1 / 0
     do(control, 'start')
     assert control.state == 'problem' and robot.log[-1] == 'off' and not control.busy
+
+
+class Pixhawk:
+    """Its turn controller with the numbers from run_20261228_033354. Motor units: 0 = off, 430 = the wheels break loose."""
+
+    def __init__(self):
+        self.i = self.w = 0.0
+
+    def step(self, wanted, rolling, dt):
+        self.i += 176 * (wanted - self.w) * dt
+        push = self.i + 120 * wanted + 80 * (wanted - self.w)
+        if rolling:
+            goal = push / 350
+        elif abs(push) < (430 if abs(self.w) < 0.02 else 330):
+            goal = 0.0
+        else:
+            goal = math.copysign(abs(push) - 330, push) / 230
+        self.w += (goal - self.w) * dt / 0.15
+
+
+def drive_plan(strength, plan):
+    """plan: (seconds, turn, rolling). Returns [(time, real turn, degrees turned)] at 20 Hz."""
+    pixhawk, memory = Pixhawk(), TurnMemory(strength, 0.85)
+    now, angle, seen = 0.0, 0.0, []
+    for seconds, turn, rolling in plan:
+        for _ in range(round(seconds * 20)):
+            out = memory.step(turn, pixhawk.w, rolling, now)
+            for _ in range(5):
+                pixhawk.step(out, rolling, 0.01)
+                angle += math.degrees(pixhawk.w) * 0.01
+            now += 0.05
+            seen.append((now, pixhawk.w, angle))
+    return seen
+
+
+def starts_after(seen, begin, sign):
+    return next(t for t, w, _ in seen if t > begin and w * sign > 0.1) - begin
+
+
+def test_turn_memory_as_measured_without_it():
+    seen = drive_plan(0, [(4.5, 0.85, False), (1.7, 0, False), (6, -0.85, False)])
+    assert starts_after(seen, 0, 1) == pytest.approx(1.7, abs=0.4)
+    assert starts_after(seen, 6.2, -1) == pytest.approx(4.4, abs=0.6)
+
+
+def test_turn_the_other_way_starts_sooner():
+    seen = drive_plan(0.88, [(4.5, 0.85, False), (1.7, 0, False), (6, -0.85, False)])
+    print('other way:', starts_after(seen, 6.2, -1))
+    assert starts_after(seen, 6.2, -1) < 2.9
+    seen = drive_plan(0.88, [(4.5, 0.85, False), (3, 0, False), (6, -0.85, False)])
+    print('other way after 3 s:', starts_after(seen, 7.5, -1))
+    assert starts_after(seen, 7.5, -1) < 2.2
+
+
+@pytest.mark.parametrize('side', [1, -1])
+def test_straight_after_a_turn_is_straight(side):
+    def curve(strength):
+        seen = drive_plan(strength, [(4.5, 0.85 * side, False), (1.7, 0, False), (3, 0, True)])
+        rest = seen[124:]                           # from 6.2 s, where it drives off
+        return max(abs(a - rest[0][2]) for _, _, a in rest)
+    print('curve without, with:', curve(0), curve(0.88))
+    assert curve(0) > 25 and curve(0.88) < curve(0) / 3
+
+
+def test_standing_robot_does_not_move_while_the_memory_empties():
+    seen = drive_plan(0.88, [(4.5, 0.85, False), (8, 0, False)])
+    assert abs(seen[-1][2] - seen[105][2]) < 1      # from 5.3 s, when it stands again
+
+
+def test_wrong_guess_cannot_turn_the_standing_robot():
+    pixhawk, memory = Pixhawk(), TurnMemory(0.88, 0.85)
+    memory.stored = 99.0        # we think there is a lot, but the Pixhawk remembers nothing
+    memory.step(0.0, 0.0, False, 0.0), memory.step(0.0, 0.0, False, 0.05)
+    for i in range(300):
+        out = memory.step(0.0, pixhawk.w, False, 0.1 + i * 0.05)
+        for _ in range(5):
+            pixhawk.step(out, False, 0.01)
+        assert pixhawk.w == 0.0
+
+
+def test_turn_memory_needs_the_real_turn_and_can_be_off():
+    memory = TurnMemory(0.88, 0.85)
+    memory.step(0.85, 0.0, False, 0.0), memory.step(0.85, 0.0, False, 0.2)
+    assert memory.step(0.0, 0.0, False, 0.4) < 0
+    assert memory.step(0.0, None, False, 0.6) == 0.0 and memory.step(0.0, 0.0, False, 0.8) == 0.0
+    off = TurnMemory(0, 0.85)
+    assert [off.step(0.85, 0, False, 0.0), off.step(0.0, 0, False, 0.2)] == [0.85, 0.0]
 
 
 def test_owner_code(tmp_path):

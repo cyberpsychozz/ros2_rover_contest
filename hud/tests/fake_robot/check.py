@@ -150,8 +150,27 @@ async def main() -> None:
             await me.until('driving by hand', 'manual')
             seen = await drive(0.7, 0, 2)
             check('it drives forwards', seen['v'] > 0.15, seen)
-            seen = await drive(0, 1, 1.5)
+            seen = await drive(0, 1, 3.5)
             check('it turns right', seen['w'] > 0.4, seen)
+
+            async def hold(speed, turn, seconds) -> list:
+                """Holds the sliders. Returns (seconds, real turn, heading) as the page sees them, left is positive."""
+                started, seen = time.monotonic(), []
+                while (now := time.monotonic() - started) < seconds:
+                    await me.send('drive', speed=speed, turn=turn, t=time.monotonic())
+                    odom = me.state['odom']['data']
+                    seen.append((now, odom['w'], odom['yaw_deg']))
+                    await asyncio.sleep(1 / 15)
+                return seen
+            seen = await hold(0, 0, 1.7)
+            moved = abs((seen[-1][2] - seen[len(seen) // 2][2] + 180) % 360 - 180)
+            check('it stands still after the turn', moved < 1, f'{moved:.1f} degrees')
+            left = next((t for t, w, _yaw in await hold(0, -1, 5) if w > 0.1), 99)
+            check('it soon turns the other way', left < 3.6, f'after {left:.1f} s (4.4 s without TurnMemory)')
+            await hold(0, 0, 1.7)
+            seen = await hold(0.7, 0, 2.5)
+            curve = max(abs((yaw - seen[0][2] + 180) % 360 - 180) for _t, _w, yaw in seen)
+            check('straight after a turn', curve < 35, f'{curve:.0f} degrees off (about 80 without TurnMemory)')
             await drive(0.7, 0, 1)
             await asyncio.sleep(2.5)            # no more slider data, as if the phone was gone
             check('phone gone: it stands', abs(pixhawk()['v']) < 0.05 and me.state['control']['state'] == 'manual', pixhawk())
@@ -172,6 +191,11 @@ async def main() -> None:
             check('a guest plays a sound', guest.played == [0] and me.played == [0])
             size = int(inside('stat -c %s /tmp/speaker.raw') or 0)
             check('the speaker gets sound', size > 100000, f'{size / 192000:.1f} s')
+            for on in (False, True):
+                await guest.send('engine', on=not on)
+                await me.send('engine', on=on)
+                await asyncio.sleep(1)
+                check(f'engine sound {"on" if on else "off"}, only for the owner', me.state['sound'].get('engine_on') is on)
             await me.send('audio', on=False)
             await me.send('prepare', mode='race')
             await asyncio.sleep(0.3)

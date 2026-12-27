@@ -73,6 +73,7 @@ hud:
     hud_manual_max_speed: 0.42    # slider at the end; the bridge allows no more than start_linear
     hud_manual_min_speed: 0.10    # slider just off the middle; slower than this the wheels do not turn
     hud_manual_max_turn: 0.85     # rad/s, slider at the end; the bridge allows no more than max_angular
+    hud_manual_unturn: 0.88       # sliders only: cancels the turn the Pixhawk still remembers; 0 = off
     hud_drive_timeout_s: 0.4      # no slider data for this long: stand still
     hud_manual_idle_s: 60.0       # phone gone for this long: back to the race code, motors off
     hud_video_encoder: auto       # auto, h264_rkmpp (video chip) or libx264 (processor)
