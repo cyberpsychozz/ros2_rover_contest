@@ -1,0 +1,11 @@
+# User service on the robot: phone control, video and telemetry. Installed by hud/deploy/on_robot.sh
+[Unit]
+Description=Robot: phone control and live view
+
+[Service]
+ExecStart=%h/ros2_rover_contest/hud/run_on_robot.sh remote.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0b0d08">
+  <title>Robot: drive</title>
+  <link rel="stylesheet" href="/drive.css">
+  <script src="/live.js" defer></script>
+  <script src="/nfs.js" defer></script>
+  <script src="/drive.js" defer></script>
+</head>
+<body>
+<div id="ui">
+  <canvas id="cam" role="img" aria-label="Robot camera"></canvas>
+  <canvas id="nfsHud"></canvas>
+
+  <header>
+    <span id="state" role="status">CONNECTING</span>
+    <span id="note"></span>
+    <span class="data"><small>LINK</small><b id="link">-</b></span>
+    <span class="data"><small>VIDEO</small><b id="video">-</b></span>
+    <span class="data"><small>WATCHING</small><b id="watching">-</b></span>
+    <button type="button" id="view" aria-label="Change picture">CAM</button>
+    <button type="button" id="openSound" aria-expanded="false">SOUND</button>
+    <button type="button" id="flip" aria-label="Turn the screen the other way round">&#8635;</button>
+  </header>
+
+  <div id="speed" class="slider tall" data-stick="speed" role="slider" tabindex="0" aria-label="Speed" aria-orientation="vertical" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><i></i><b></b></div>
+  <div id="turn" class="slider wide" data-stick="turn" role="slider" tabindex="0" aria-label="Turn" aria-orientation="horizontal" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><i></i><b></b></div>
+
+  <div id="actions">
+    <button type="button" data-cmd="zero">ZERO</button>
+    <button type="button" data-cmd="start" class="go">START RUN</button>
+    <button type="button" data-cmd="manual_on">DRIVE</button>
+    <button type="button" data-cmd="prepare" id="mode">GREEN LIGHT: WAIT</button>
+  </div>
+  <button type="button" id="stop" data-cmd="stop">STOP</button>
+  <button type="button" id="release" data-cmd="manual_off">END DRIVE</button>
+
+  <section id="sound" hidden>
+    <div id="levels">
+      <button type="button" id="audioOn" aria-pressed="false">AUDIO OFF</button>
+      <span id="song"></span>
+    </div>
+    <div id="board" class="board"></div>
+  </section>
+</div>
+</body>
+</html>

@@ -1,23 +1,31 @@
-# Robot live view
+# Robot live view, phone control and sound
 
 ```text
-robot_node.py (robot)  --\                        /-- browser
-                          >-- WebSocket -- relay.py --- browser
-replay.py (recording)  --/                        \-- phone
+remote.py (robot) -- telemetry, video --> relay.py (VPS) --> everybody: video, telemetry
+                  <-- commands ---------                <-- everybody: soundboard
+sound.py (robot)                                        <-- the owner: Zero, Start, Stop, driving, volumes
 ```
 
-One-way: browsers cannot send anything to the robot. The robot only ever receives `{"ack": n}`.
+The robot opens all connections itself. The relay passes on only a fixed list of commands, and all of them except
+the soundboard need the owner's cookie. If phone, internet, relay or `remote.py` fail during a run, the run goes on.
 
 | File | What it does |
 | --- | --- |
 | `relay.py` | Server: login, passes messages from one robot to all browsers |
 | `sender.py` | Keeps the newest value of each topic and sends it 5 times a second |
 | `replay.py` | Plays a recorded run through the same sender |
-| `robot_node.py` | Listens to the ROS topics on the robot, uses the same sender |
+| `remote.py` | Robot: phone control, video and telemetry. Starts at power-on |
+| `control.py` | What the phone may do and when. **The relay needs this file too** |
+| `video.py` | Robot: H.264 video through ffmpeg, picks the quality that the network can carry |
+| `sound.py`, `mixer.py` | Robot: engine, songs, driver and soundboard on the AUX jack. Starts at power-on |
+| `robot_node.py` | The older one-way version, started by `start_robot.sh`. Steps aside when `remote.py` runs |
+| `video_test.py` | Compares video settings on recorded pictures, also on simulated bad networks |
 | `wsclient.py` | Small WebSocket client, standard library only |
 | `make_config.py` | Creates config files with random secrets |
 | `static/` | The page |
 | `tests/` | `python -m pytest tests` |
+| `tests/fake_robot/` | The real robot programs with pretend hardware in the `ros2` container: `run.sh`, then `check.py` |
+| `deploy/` | Services and install script for the robot, nginx and service for the VPS |
 
 ## Replay on the Mac
 
@@ -53,9 +61,47 @@ read the passcode and the pictures.
 
 `tools/live_view.py` on port 8080 stays the fallback.
 
-## Robot
+## Power-on and phone control
 
-New dependencies: none. It uses `rclpy`, `cv_bridge`, OpenCV, NumPy and PyYAML, which the race code already needs.
+**Power-on:** lidar, camera, bridge and race code start with the motors off. Carrying the robot around does nothing.
+
+| Button | What happens |
+| --- | --- |
+| Zero | Position and course go back to the start. Optional, Start works without it. Put the robot down first |
+| Start run | The race begins, by default at the green light. The robot's own switch and Safety button must be on |
+| Stop | Motors off, always and at once |
+| Drive | The race code is stopped, the two sliders drive. End drive starts the race code again (about 5 s) |
+| Green light | Wait for it (race) or ignore it (practice) |
+
+- Without slider data for 0.4 s the robot stands still. After 60 s it goes back to the race code.
+- After a restart of `remote.py` during a run the page shows the run again. It is never stopped or restarted by that.
+
+**Install on the robot** (code in `~/ros2_rover_contest`, key in `~/hud/config.robot.json`, `dynamic_rev` in `~/dynamic_rev`):
+
+```bash
+sudo apt install ffmpeg
+~/ros2_rover_contest/hud/deploy/on_robot.sh install
+```
+
+`on_robot.sh status` shows the log, `code` the owner code, `uninstall` switches everything off for good.
+After new code: `systemctl --user restart robocar-remote robocar-sound`. Settings: block `hud` in `settings.yaml`.
+
+**Become the owner:** open `/owner` and enter the code. It works once, the browser then stays the owner for 30 days.
+**Visitors:** `https://ros.gehrman.me/login#PASSCODE` logs in by itself, so it can go into a QR code.
+
+**Sounds:** any format ffmpeg reads, in `~/hud/sounds` on the robot. Restart `robocar-sound` after adding files.
+
+```text
+board/*.mp3              soundboard, the file name is the button
+songs/<stage>/*          loops from that stage on; songs/default/* for stages without their own
+driver/<stage or event>/*    one is picked at random
+stages: idle wait_green start blocks parking gate finish done
+events: brake_hold avoiding_obstacle obstacle lane_lost
+```
+
+## Robot, one-way version
+
+Needed only without the phone program. New dependencies: none. It uses `rclpy`, `cv_bridge`, OpenCV, NumPy and PyYAML, which the race code already needs.
 `tools/start_robot.sh` starts and stops it with every run. It uses the code from the repository and needs only
 the key file on the robot: `~/hud/config.robot.json`. To turn it off: `hud_enabled: false` in `settings.yaml`, or
 `hud_enabled:=false` for one start.
@@ -89,7 +135,7 @@ Port 8088 stays closed to the outside, only nginx talks to it.
    cd "/Users/danielgehrman/Documents/Programming/Uni/робототехника РОБОТ/repo/hud"
    /Volumes/SSD/Programming/ROS/venvs/autorace/bin/python make_config.py --public https://ros.gehrman.me --passcode 'YOUR_PASSCODE'
    ssh <vps> mkdir -p ros-hud
-   scp -r relay.py requirements.txt static deploy config.vps.json <vps>:ros-hud/
+   scp -r relay.py control.py requirements.txt static deploy config.vps.json <vps>:ros-hud/
    ```
 
 2. VPS, install the Python server (Debian/Ubuntu):
@@ -129,13 +175,25 @@ Port 8088 stays closed to the outside, only nginx talks to it.
    To test without the robot, replay a recording from the Mac:
    `/Volumes/SSD/Programming/ROS/venvs/autorace/bin/python replay.py --config config.robot.json`
 
+**Update later:**
+
+```bash
+scp -r relay.py control.py static <vps>:ros-hud/
+ssh -t <vps> 'sudo cp -r ~/ros-hud/. /opt/ros-hud/ && sudo chown -R root:ros-hud /opt/ros-hud && sudo systemctl restart ros-hud'
+```
+
+**Upload:** the robot sends each video once, the VPS sends it to every viewer. 50 viewers x 1.2 Mbit/s = 60 Mbit/s.
+
 ## Messages
 
 - `hello` (JSON, once per connection): `source` (`robot` or `replay`), `session`, `track` (contents of `track.yaml`).
 - `state` (JSON, up to 5/s): `seq`, `t`, `mono` and `robot_time` (robot clocks), `round_trip_s`, `attempt`, `align`,
   `meta` (run, commit, branch, dirty), `logs`, and `odom`, `cmd`, `lane`, `mavlink`, each as `{age_s, data}`
   with `data` exactly as the topic had it. `scan` is `{age_s, n, pose, pts}`.
-- Picture (binary, up to 5/s): one line of JSON (`kind`, `age_s`, `mono`), a newline, then the JPEG.
+- Picture (binary, up to 5/s): one line of JSON (`kind`, `age_s`, `mono`), a newline, then the JPEG. Used by the older
+  version, and by `remote.py` when there is no ffmpeg or a browser cannot play the video.
+- Video (binary, own connection `/video`): the same with one H.264 picture; keyframes also carry the decoder settings.
+- Commands (own connection `/commands`): JSON, for example `{"cmd": "drive", "speed": 0.5, "turn": 0}`. Late ones are dropped.
 - The relay adds `delay_s` (how late the message was) and `relay_clock`, and sends `relay` every 0.5 s so the page
   can tell "robot gone" from "relay gone".
 

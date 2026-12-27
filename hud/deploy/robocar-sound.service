@@ -1,0 +1,11 @@
+# User service on the robot: engine, songs, driver and soundboard. Installed by hud/deploy/on_robot.sh
+[Unit]
+Description=Robot: sound
+
+[Service]
+ExecStart=%h/ros2_rover_contest/hud/run_on_robot.sh sound.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

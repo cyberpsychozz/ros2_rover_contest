@@ -15,11 +15,32 @@ section { grid-column: span 3; background: var(--card); border: 1px solid var(--
 .dbg { display: none; } .debugOn .dbg { display: block; }
 h2 { font-size: 13px; margin: 0 0 6px; color: var(--dim); font-weight: 600; }
 #picture { position: relative; aspect-ratio: 4 / 3; background: #000; max-height: 72vh; width: 100%; }
-#frame { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cam { width: 100%; height: 100%; object-fit: contain; display: block; }
+#nfsHud, #radar { position: absolute; inset: 0; width: 100%; height: 100%; }
+#picture.two { display: grid; grid-template-columns: 1fr 1fr; aspect-ratio: 8 / 3; }
+#picture.nfs .cam { object-fit: cover; filter: sepia(.45) saturate(1.35) contrast(1.18) brightness(1.04) hue-rotate(8deg); }
+#picture.night .cam { filter: grayscale(1) brightness(1.5) contrast(1.5) sepia(1) hue-rotate(55deg) saturate(5); }
+#picture.heat .cam { filter: grayscale(1) contrast(1.6) invert(1) sepia(1) hue-rotate(290deg) saturate(9); }
+#picture.corner #cam1 { position: absolute; right: 8px; top: 8px; width: 30%; height: auto; z-index: 1; border: 1px solid var(--line); }
+#modes { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 10px 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+#modes button { padding: 8px 12px; min-height: 40px; background: none; border: 1px solid #46525e; border-radius: 4px; }
+#modes button[aria-pressed=true] { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--measured); outline-offset: 2px; }
+#viewers { color: var(--dim); font-size: 13px; } a.chip { color: inherit; text-decoration: none; background: #2f6fb5; }
+#boardBox { grid-column: span 12; }
+.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; color: var(--dim); }
+.board button { min-height: 64px; padding: 6px; border: 0; border-radius: 6px; font-weight: 600; color: #fff; overflow-wrap: anywhere;
+  background: hsl(var(--hue) 45% 30%); box-shadow: inset 0 -4px 0 #0005; touch-action: manipulation; }
+.board button:active { transform: translateY(2px); box-shadow: none; }
+.board.waiting button { opacity: .45; }
+.board button.hit { animation: hit .6s; }
+@keyframes hit { 0% { filter: brightness(2.4); } 100% { filter: none; } }
+@media (prefers-reduced-motion: reduce) { .board button.hit { animation-duration: 1ms; } }
 #pictureNote { position: absolute; left: 8px; top: 8px; background: #000b; padding: 2px 8px; border-radius: 4px; }
 #noSignal { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; background: #000a; padding: 10px; }
 #noSignal b { font-size: clamp(28px, 6vw, 54px); color: var(--bad); }
-.stale #frame { filter: grayscale(1) brightness(.45); }
+.stale .cam { filter: grayscale(1) brightness(.45); }
 .stale #hud, .stale #mapBox canvas, .stale .rows, .stale .dbg canvas, .stale #motors { opacity: .35; }
 #hud { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px; }
 #hud div { min-width: 0; } #hud small { display: block; color: var(--dim); font-size: 12px; }
