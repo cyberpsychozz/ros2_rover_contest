@@ -61,18 +61,50 @@ git switch --detach 6f2ce5a && tools/start_robot.sh --race
 - **What is going on:** the page on port 8080 now shows the newest camera picture instead of the one with the lines.
   `lane_follower` is unchanged, but the page now reads the camera topic while somebody watches.
 - **Why it matters:** an extra reader could take pictures away from the driving code. In the container it did not.
-- **Test:** motors off, all browser tabs closed, `tools/start_robot.sh --practice`, then:
+- **Test:** the steps in "Compare on the robot" below.
+- **Pass:** "camera age in lane_follower" and `/cmd_vel` are no worse after the update than before, and no worse with
+  somebody watching than with nobody.
+- **If it fails:** do not open the page during a run, or bring back the old page (last command below).
 
-  ```bash
-  source tools/robot-env.bash && python3 tools/view_check.py
-  ```
+### Compare on the robot
 
-- **Pass:** "camera age in lane_follower" and `/cmd_vel` are no worse with somebody watching than with nobody.
-- **If it fails:** do not open the page during a run, or bring back the old page:
+Run these from the Mac terminal, over the cable, with the motors off and all live view tabs closed.
 
-  ```bash
-  git checkout 6f2ce5a -- tools/live_view.py tools/start_robot.sh
-  ```
+1. Copy the files:
+
+   ```bash
+   cd "/Users/danielgehrman/Documents/Programming/Uni/робототехника РОБОТ/robot_update" && scp -o BindInterface=en8 viewer.bundle view_check.py orangepi@169.254.250.1:
+   ```
+
+2. Measure **before**:
+
+   ```bash
+   ssh -B en8 orangepi@169.254.250.1 'cd ~/ros2_rover_contest && tools/start_robot.sh --practice && source tools/robot-env.bash && python3 ~/view_check.py'
+   ```
+
+3. Check the robot's 13 edited files. **If this lists any files, stop and send the output to Claude:**
+
+   ```bash
+   ssh -B en8 orangepi@169.254.250.1 'cd ~/ros2_rover_contest && git diff > ~/robot_edits.patch && git fetch ~/viewer.bundle real-robot-support:viewer-fix && git diff --stat 6f2ce5a && echo CHECKED'
+   ```
+
+4. Update. This does nothing if the files differ from GitHub's version:
+
+   ```bash
+   ssh -B en8 orangepi@169.254.250.1 'cd ~/ros2_rover_contest && git diff --quiet 6f2ce5a && git reset -q 6f2ce5a && git merge --ff-only viewer-fix && git log --oneline -1'
+   ```
+
+5. Measure **after**:
+
+   ```bash
+   ssh -B en8 orangepi@169.254.250.1 'cd ~/ros2_rover_contest && tools/start_robot.sh --practice && source tools/robot-env.bash && python3 tools/view_check.py'
+   ```
+
+Send both measurements to Claude. To go back to the old page:
+
+```bash
+ssh -B en8 orangepi@169.254.250.1 'cd ~/ros2_rover_contest && git checkout 6f2ce5a -- tools/live_view.py tools/start_robot.sh && tools/start_robot.sh --practice'
+```
 
 ## 4. Bigger picture buffer
 
