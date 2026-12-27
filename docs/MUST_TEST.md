@@ -16,7 +16,8 @@ Write the run's name (`run_...`) and the result into the table.
 | 7 | Power-on, carry it around, Zero, Start, Stop | worked with a fake robot | `hud/deploy/on_robot.sh uninstall` | |
 | 8 | Full lap with phone program and video, compared with test 1 | not tried on the robot | uninstall | |
 | 9 | Full lap with sound and about 5 viewers | not tried on the robot | `systemctl --user disable --now robocar-sound` | |
-| 10 | Driving with the sliders | worked with a fake robot | do not use it | |
+| 10 | Driving with the sliders | drove on 27.12; turning on the spot starts 2-4 s late | do not use it | |
+| 11 | **Pixhawk speed after carrying the robot** | **reported -235 m/s once, trigger unknown** | full power off and on | |
 
 Tests 6 to 10 are the branch `features/hud_improvements` (`hud/README.md`). **Stop changing things 1.5 h before the race**
 and drive one more full lap with exactly the setup for the race. Whatever is not solid by then is uninstalled.
@@ -140,8 +141,30 @@ ssh -B en8 orangepi@169.254.250.1 'cd ~/ros2_rover_contest && git checkout 6f2ce
 - **Pass:** driving matches test 1, also after unplugging, and the camera age in `/lane/status` is no worse.
 - **If it fails:** do not start it and take the speaker off. It has no commit because the folder is not in Git.
 
+## 11. Pixhawk speed after carrying the robot
+
+- **What is going on:** on 27.12 the Pixhawk reported up to -235 m/s and tens of kilometres while the robot stood still.
+  The commands were 0, but the robot drove forward by itself. Switching the power off completely and on again fixed it.
+  Carrying the robot may be the trigger; that is a guess.
+- **Why it matters:** the race code uses the same speed and distance, so this ruins a graded run. Nothing warns about it,
+  and Zero does not help: it does not reset the Pixhawk.
+- **Test:** put the robot down, switch it on and leave it alone for a minute. Then watch the speed, on the robot:
+
+  ```bash
+  cd ~/ros2_rover_contest && source tools/robot-env.bash && ros2 topic echo /odom --field twist.twist.linear.x
+  ```
+
+  1. Let it stand for 2 minutes. Write down the speed.
+  2. Pick it up, carry and turn it for 30 seconds, put it down.
+  3. Let it stand for 30 seconds. Write down the speed again.
+- **Pass:** within about 0.05 m/s of 0 after steps 1 and 3.
+- **If it fails:** after carrying, always switch the power off for 10 seconds, on again at the start line, and wait a
+  minute without touching it. Tell Claude after which step it failed.
+- **Before every start, whatever the result:** look at the speed once. Not near 0 means power off and on.
+
 ## Before the race
 
 - [ ] Decide on one version, write its hash here: `________`
 - [ ] A full `--race` lap on exactly that version, with the same battery, speaker and cables as in the race
 - [ ] No changes after that lap
+- [ ] At the start line: the reported speed is near 0 (test 11)
