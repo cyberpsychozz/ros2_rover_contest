@@ -89,6 +89,9 @@ After new code: `systemctl --user restart robocar-remote robocar-sound`. Setting
 **Become the owner:** open `/owner` and enter the code. It works once, the browser then stays the owner for 30 days.
 **Visitors:** `https://ros.gehrman.me/login#PASSCODE` logs in by itself, so it can go into a QR code.
 
+**Start/kill engine** on the owner's page plays an engine starting or dying. It changes only the sound, never the motors.
+The engine is on after power-on and is heard only with AUDIO ON.
+
 **Sounds:** any format ffmpeg reads, in `~/hud/sounds` on the robot. Restart `robocar-sound` after adding files.
 
 ```text

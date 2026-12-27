@@ -34,7 +34,7 @@ SOUND_WAIT_S = 3.0           # soundboard: one person, between two sounds
 SOUND_GAP_S = 0.7            # soundboard: everybody together
 LATE_S = 0.4                 # slider data older than this is thrown away
 MAX_PER_S = 40               # messages from one browser
-OWNER_COMMANDS = {'zero', 'start', 'stop', 'manual_on', 'manual_off', 'prepare', 'drive', 'audio'}
+OWNER_COMMANDS = {'zero', 'start', 'stop', 'manual_on', 'manual_off', 'prepare', 'drive', 'audio', 'engine'}
 LEVELS = {'master', 'engine', 'songs', 'driver', 'board'}
 ROBOT_SILENT_S = 5.0         # drop the robot connection after this much silence
 ROBOT_BUSY_S = 2.0           # a second sender is refused while the first was heard this recently
@@ -504,6 +504,9 @@ class Relay:
                 if isinstance(data.get('on'), bool):
                     levels['on'] = data['on']
                 self.to_robot.put({'cmd': 'audio', **levels})
+            elif name == 'engine':      # only the sound of it
+                if isinstance(data['on'], bool):
+                    self.to_robot.put({'cmd': 'engine', 'on': data['on']})
             else:
                 if name == 'manual_on':
                     self.driver = viewer    # the newest page to ask has the sliders

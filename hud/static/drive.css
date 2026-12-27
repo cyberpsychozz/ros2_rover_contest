@@ -20,7 +20,8 @@ button:disabled { opacity: .35; }
 
 header { position: absolute; z-index: 2; left: 0; right: 0; top: 0; height: 44px; display: flex; align-items: center; gap: 12px;
   padding: 0 calc(12px + var(--r)) 0 calc(12px + var(--l)); background: linear-gradient(rgba(8, 9, 4, .88), rgba(8, 9, 4, .6)); }
-header button { min-height: 32px; padding: 0 10px; }
+header button { min-height: 32px; padding: 0 10px; white-space: nowrap; }
+#engine[aria-pressed=true] { background: var(--hot); color: #14170a; }
 #state { font-size: 17px; font-style: italic; font-weight: 800; white-space: nowrap; }
 #state.on { color: var(--hot); } #state.bad { color: #ff7a6b; }
 #note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }

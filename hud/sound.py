@@ -29,13 +29,19 @@ NEWEST_ONLY = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=R
 
 
 class Engine:
-    """dynamic_rev's engine as blocks of the size the mixer wants."""
+    """dynamic_rev's engine as blocks of the size the mixer wants. `on` is the start/kill button."""
 
     def __init__(self, synth, signals, convert) -> None:
         self.synth, self.signals, self.convert = synth, signals, convert
         self.rest = np.zeros((0, 2), np.int16)
+        self.on = True
 
     def __call__(self) -> np.ndarray:
+        car = self.synth.car
+        if self.on:
+            car.start()         # does nothing while it runs
+        elif car.running or car.crank > 0:
+            car.stop()
         while len(self.rest) < BLOCK:
             self.signals.update(time.monotonic())
             sound = np.frombuffer(self.convert(self.synth.render(4)), np.int16).reshape(-1, 2)
@@ -45,9 +51,9 @@ class Engine:
 
 
 class SoundNode(Node):
-    def __init__(self, mixer: Mixer, signals) -> None:
+    def __init__(self, mixer: Mixer, signals, engine: Engine) -> None:
         super().__init__('hud_sound', enable_rosout=False, start_parameter_services=False)
-        self.mixer, self.signals = mixer, signals
+        self.mixer, self.signals, self.engine = mixer, signals, engine
         self.lane, self.enabled, self.save_at = {}, False, None
         self.create_subscription(TwistStamped, '/cmd_vel', self.on_cmd, NEWEST_ONLY)
         self.create_subscription(String, '/mavlink/status', self.on_mavlink, NEWEST_ONLY)
@@ -89,9 +95,12 @@ class SoundNode(Node):
             self.mixer.set_levels(data)
             self.save_at = time.monotonic() + 1.0     # not for every step of a moving slider
             self.publish_status()
+        elif data.get('cmd') == 'engine' and isinstance(data.get('on'), bool):
+            self.engine.on = data['on']
+            self.publish_status()
 
     def publish_status(self) -> None:
-        self.status_pub.publish(String(data=json.dumps({'names': self.mixer.names, **self.mixer.status()})))
+        self.status_pub.publish(String(data=json.dumps({'names': self.mixer.names, **self.mixer.status(), 'engine_on': self.engine.on})))
         if self.save_at and time.monotonic() > self.save_at:
             self.save_at = None
             self.mixer.save()
@@ -106,7 +115,6 @@ def play(mixer: Mixer, car, open_speaker, quit_now: threading.Event) -> None:
         speaker = None
         try:
             speaker, write_all = open_speaker()
-            car.start()
             while not quit_now.is_set() and not mixer.silent():
                 write_all(speaker.stdin, mixer.block().tobytes())
         except (OSError, subprocess.SubprocessError) as error:
@@ -148,7 +156,8 @@ def main() -> None:
     speeds, own = settings['/**']['ros__parameters'], settings['hud']['ros__parameters']
     synth = Synth()
     signals = Signals(synth.car, speeds['max_linear'])
-    mixer = Mixer(Engine(synth, signals, ToCard()), args.sounds, own['hud_duck_db'], own['hud_driver_gap_s'],
+    engine = Engine(synth, signals, ToCard())
+    mixer = Mixer(engine, args.sounds, own['hud_duck_db'], own['hud_driver_gap_s'],
                   own['hud_song_fade_s'], own['hud_board_max_s'], args.saved)
 
     def open_speaker():
@@ -160,7 +169,7 @@ def main() -> None:
 
     quit_now = threading.Event()
     rclpy.init()
-    node = SoundNode(mixer, signals)
+    node = SoundNode(mixer, signals, engine)
     threading.Thread(target=mixer.load, daemon=True).start()
     playing = threading.Thread(target=play, args=(mixer, synth.car, open_speaker, quit_now), daemon=True)
     playing.start()

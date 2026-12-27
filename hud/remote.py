@@ -265,7 +265,7 @@ class CommandLink(threading.Thread):
             elif name == 'code_used':
                 self.code.renew()
                 ws.send(TEXT, json.dumps(self.code.message()).encode())
-            elif name in ('sound', 'audio'):
+            elif name in ('sound', 'audio', 'engine'):
                 self.node.tell_sound(data)
             else:
                 self.control.command(data)

@@ -126,6 +126,9 @@ def test_only_the_owner_commands_the_robot():
                     await nothing(robot, 'watch')
                     await owner.send_json({'cmd': 'audio', 'master': 7, 'songs': 0.5, 'on': False, 'x': 1})
                     assert await command(robot, 'watch') == {'cmd': 'audio', 'master': 1.0, 'songs': 0.5, 'on': False}
+                    await owner.send_json({'cmd': 'engine', 'on': 'yes'})
+                    await owner.send_json({'cmd': 'engine', 'on': False, 'x': 1})
+                    assert await command(robot, 'watch') == {'cmd': 'engine', 'on': False}
                     await owner.send_json({'cmd': 'stop'})
                     assert await command(robot, 'watch') == {'cmd': 'stop'}
     run(check())

@@ -133,6 +133,8 @@ $('openSound').addEventListener('click', () => {
   $('openSound').setAttribute('aria-expanded', String(!$('sound').hidden));
   ui.classList.toggle('soundOpen', !$('sound').hidden);     // STOP moves out of the way
 });
+// Only the sound of an engine. The motors do not care.
+$('engine').addEventListener('click', () => net.send({ cmd: 'engine', on: !((state && state.sound) || {}).engine_on }));
 $('audioOn').addEventListener('click', () => net.send({ cmd: 'audio', on: !((state && state.sound) || {}).on }));
 const bars = {};
 for (const [name, label] of Object.entries(LEVELS)) {
@@ -208,6 +210,10 @@ function tick() {
   const sound = (state && state.sound) || {};
   $('audioOn').textContent = sound.on ? 'AUDIO ON' : 'AUDIO OFF';
   $('audioOn').setAttribute('aria-pressed', String(Boolean(sound.on)));
+  $('engine').hidden = sound.engine_on === undefined;
+  $('engine').disabled = !live || !sound.on;
+  $('engine').textContent = sound.engine_on ? 'KILL ENGINE' : 'START ENGINE';
+  $('engine').setAttribute('aria-pressed', String(Boolean(sound.on && sound.engine_on)));
   $('song').textContent = sound.on === undefined ? 'The sound program is not running.' : sound.song ? 'Playing: ' + sound.song : '';
   for (const [name, item] of Object.entries(bars)) {
     if (isNumber(sound[name]) && clock() - item.touched > 1) drawLevel(item, sound[name]);
