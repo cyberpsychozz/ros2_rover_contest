@@ -167,6 +167,9 @@ def test_manual_driving(made):
     assert control.output() == (pytest.approx(0.42), 0.0)
     control.drive(-0.5, 1)
     assert control.output() == (pytest.approx(-0.26), pytest.approx(-0.85))
+    for part in (0.1, 0.5, -0.5):               # n% of the slider = n% of the turn speed
+        control.drive(-0.5, part)
+        assert control.output()[1] == pytest.approx(-0.85 * part)
     for bad in (float('nan'), None, True, 'x'):
         control.drive(bad, 0)
     assert control.output()[0] == pytest.approx(-0.26)

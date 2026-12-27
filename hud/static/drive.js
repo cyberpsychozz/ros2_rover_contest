@@ -122,8 +122,10 @@ async function stayAwake() {
 }
 
 // ---------- picture ----------
+// The race code draws the lanes, and it is off while you drive: that picture would stand still.
+const shown = () => (isManual() ? 'raw' : view);
 let view = localStorage.getItem('driveView') === 'debug' ? 'debug' : 'raw';
-$('view').addEventListener('click', () => { view = view === 'raw' ? 'debug' : 'raw'; localStorage.setItem('driveView', view); cameras.show([view]); });
+$('view').addEventListener('click', () => { view = view === 'raw' ? 'debug' : 'raw'; localStorage.setItem('driveView', view); cameras.show([shown()]); });
 
 // ---------- sound ----------
 $('openSound').addEventListener('click', () => {
@@ -180,7 +182,7 @@ function tick() {
   const moving = ['starting', 'running', 'manual'].includes(now.state);
   ui.classList.toggle('lost', !live);
   ui.classList.toggle('moving', moving);
-  if (ui.classList.contains('manual') !== isManual()) { ui.classList.toggle('manual', isManual()); letGo(); }
+  if (ui.classList.contains('manual') !== isManual()) { ui.classList.toggle('manual', isManual()); letGo(); cameras.show([shown()]); }
   $('state').textContent = !live ? 'NO SIGNAL' : NAMES[now.state] || 'NO CONTROL';
   $('state').className = !live || now.state === 'problem' ? 'bad' : moving ? 'on' : '';
   const missing = (now.missing || []).join(', ');
@@ -194,13 +196,14 @@ function tick() {
   $('release').textContent = elsewhere ? 'TAKE SLIDERS' : 'END DRIVE';
   $('release').dataset.cmd = elsewhere ? 'manual_on' : 'manual_off';
 
-  const trip = state && state.round_trip_s, age = cameras.age(view);
+  const trip = state && state.round_trip_s, age = cameras.age(shown());
   $('link').textContent = live && isNumber(trip) ? Math.round(trip * 1000) + ' ms' : '-';
   $('link').className = trip > 0.4 ? 'slow' : '';
   $('video').textContent = age < 10 ? Math.round(age * 1000) + ' ms' : '-';
   $('video').className = age > 0.5 ? 'slow' : '';
   $('watching').textContent = net.relay ? net.relay.viewers : '-';
-  $('view').textContent = view === 'raw' ? 'CAM' : 'LANES';
+  $('view').textContent = shown() === 'raw' ? 'CAM' : 'LANES';
+  $('view').disabled = isManual();
 
   const sound = (state && state.sound) || {};
   $('audioOn').textContent = sound.on ? 'AUDIO ON' : 'AUDIO OFF';
@@ -212,7 +215,7 @@ function tick() {
 }
 
 function paint() {
-  cameras.paint($('cam'), view);
+  cameras.paint($('cam'), shown());
   const w = ui.clientWidth, h = ui.clientHeight, r = clamp(h * 0.17, 44, 80);
   // While driving, the lower corners belong to the thumbs.
   const spots = isManual() ? { gaugeX: w * 0.5, gaugeY: h - r * 1.25, mapX: w - r * 1.6, mapY: 56 + r } : { gaugeX: w - r * 1.6, gaugeY: h - r * 1.5, mapX: r * 1.6, mapY: h - r * 1.4 };

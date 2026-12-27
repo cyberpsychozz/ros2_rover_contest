@@ -137,8 +137,8 @@ class Control(threading.Thread):
             low, high = self.set['hud_manual_min_speed'], self.set['hud_manual_max_speed']
             v = math.copysign(low + (high - low) * abs(speed), speed)
         if abs(turn) > 0.04:
-            # Squared: gentle near the middle. Slider to the right = clockwise = negative in ROS.
-            w = -math.copysign(turn * turn, turn) * self.set['hud_manual_max_turn']
+            # Linear: slider at n% = n% of the turn speed. To the right = clockwise = negative in ROS.
+            w = -turn * self.set['hud_manual_max_turn']
         return v, w
 
     def tick(self) -> None:
