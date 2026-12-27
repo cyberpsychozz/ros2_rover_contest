@@ -5,6 +5,7 @@ Sender    is a background thread: every 0.2 s it sends one picture and one state
           then waits for the relay's "ack". Nothing is ever queued: if the network is slow,
           the next message simply contains newer data and everything in between is skipped.
 """
+import fcntl
 import json
 import math
 import secrets
@@ -56,6 +57,31 @@ def encode_frame(image) -> bytes:
     return jpeg.tobytes()
 
 
+PHONE_LOCK = Path('/tmp/robocar_phone.lock')
+
+
+def phone_program_runs() -> bool:
+    """remote.py sends everything robot_node.py does. Two senders would keep closing each other's connection."""
+    with PHONE_LOCK.open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def hold_phone_lock():
+    """For remote.py. Keep the result: the lock is gone when the program ends, also after a crash."""
+    lock = PHONE_LOCK.open('a')
+    for _ in range(20):         # robot_node.py looks at it for a moment now and then
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            time.sleep(0.1)
+    raise SystemExit('ERROR: the phone program is already running, see hud/deploy/on_robot.sh status')
+
+
 class RunState:
     def __init__(self, track: dict, start: list[float], clock=time.monotonic) -> None:
         """start: [x, y, heading in degrees] where the robot stands on the track map."""
@@ -72,6 +98,16 @@ class RunState:
         self.attempt = 0
         self.align = None
         self.enabled = None
+        self.extras = dict      # returns more fields for every state message, see remote.py
+        self.sounds = None      # names on the soundboard, sent only when they change
+
+    def zero(self) -> None:
+        """Position and heading count from here: the robot stands at the start pose now."""
+        with self.lock:
+            self.attempt += 1
+            self.align = None
+            if 'odom' in self.topics:
+                self._set_align('zeroed')
 
     def on_topic(self, name: str, data: dict) -> None:
         with self.lock:
@@ -172,7 +208,7 @@ class Sender(threading.Thread):
     def _stream(self, ws: WsClient) -> None:
         hello = {'type': 'hello', 'source': self.source, 'session': self.session, 'track': self.state.track}
         ws.send(TEXT, json.dumps(hello, allow_nan=False).encode())
-        seq, round_trip, last_kind = 0, None, 'raw'
+        seq, round_trip, last_kind, sounds = 0, None, 'raw', None
         while not self.stopping.is_set():
             started = time.monotonic()
             frame = self.state.take_frame(last_kind)
@@ -186,7 +222,10 @@ class Sender(threading.Thread):
                 except (ValueError, cv2.error) as error:
                     print(f'[hud] skipped a picture: {error}', flush=True)
             seq += 1
-            message = self.state.message()
+            if self.state.sounds is not None and self.state.sounds != sounds:
+                sounds = self.state.sounds
+                ws.send(TEXT, json.dumps({'type': 'sounds', 'names': sounds}).encode())
+            message = {**self.state.message(), **self.state.extras()}
             message.update(seq=seq, mono=time.monotonic(), robot_time=time.time(), round_trip_s=round_trip)
             ws.send(TEXT, json.dumps(message, allow_nan=False).encode())
             sent_at = time.monotonic()

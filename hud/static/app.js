@@ -1,20 +1,17 @@
 'use strict';
-// Reads messages from the relay and draws them. It never sends anything.
-// Text from the robot is only ever put on the page with textContent, never as HTML.
+// The viewer page: reads messages from the relay and draws them. All it sends: which pictures it shows,
+// and soundboard buttons. Connection, pictures and helpers are in live.js.
 
-const SIGNAL_S = 1.5;     // no state for this long = NO SIGNAL
-const TOPIC_OLD_S = 1.5;  // one topic silent for this long = its values turn red
 const CHART_S = 20;
 const GAP_S = 1;          // states missing for longer than this = a gap in the trail and graphs
-const $ = (id) => document.getElementById(id);
-const clock = () => performance.now() / 1000;
 
-const net = { ws: null, opened: 0, lastMessage: -1e9, fastest: null, relay: null, relayAt: 0 };
+const cameras = new Cameras(null);
+const net = new Live(onText, cameras);
+cameras.net = net;
+const board = new Soundboard($('board'), net);
 let hello = null;
 let state = null;         // newest state message
 let stateTime = null;     // when it left the robot, on this page's clock
-let pictures = {};        // raw/debug -> {time, url}
-let shownUrl = null;
 let run = newRun();
 let dirty = true;
 
@@ -23,47 +20,19 @@ function newRun() {
            prev: null, stageStart: null, moving: false };
 }
 
-// ---------- connection ----------
-function connect() {
-  const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  ws.binaryType = 'arraybuffer';
-  net.ws = ws;
-  net.opened = clock();
-  net.fastest = null;
-  ws.onmessage = (event) => {
-    if (ws !== net.ws) return;
-    net.lastMessage = clock();
-    if (typeof event.data === 'string') onText(JSON.parse(event.data));
-    else onPicture(event.data);
-  };
-}
-
-function checkConnection() {
-  // Reconnect when the socket closed, or is "open" but silent (Wi-Fi gone, no close message).
-  // The relay sends at least one message every 0.5 s.
-  const tried = clock() - net.opened;
-  const silent = clock() - net.lastMessage;
-  const closed = net.ws.readyState >= WebSocket.CLOSING;
-  if ((closed && tried > 1) || (tried > 4 && silent > 3)) {
-    net.ws.close();
-    connect();
-  }
-}
-
-// Extra delay between relay and page. The fastest message of this connection counts as zero.
-function lag(relayClock) {
-  const offset = clock() - relayClock;
-  net.fastest = net.fastest === null ? offset : Math.min(net.fastest, offset);
-  return offset - net.fastest;
-}
-
+// ---------- messages ----------
 function onText(message) {
   if (message.type === 'relay') {
-    lag(message.relay_clock);
-    net.relay = message;
-    net.relayAt = clock();
+    $('viewers').textContent = message.viewers === 1 ? '1 viewer' : `${message.viewers} viewers`;
+    $('driveLink').hidden = !message.owner;
+  } else if (message.type === 'sounds') {
+    board.names(message.names);
+  } else if (message.type === 'played') {
+    board.flash(message.id);
+  } else if (message.type === 'wait') {
+    board.wait(message.seconds);
   } else if (message.type === 'hello') {
-    if (!hello || hello.session !== message.session) { run = newRun(); state = null; stateTime = null; pictures = {}; }
+    if (!hello || hello.session !== message.session) { run = newRun(); state = null; stateTime = null; cameras.forget(); }
     hello = message;
   } else if (message.type === 'history') {
     // Past states: they draw the trail but do not count as a live signal.
@@ -72,29 +41,15 @@ function onText(message) {
       if (!run.prev || old.attempt !== run.attempt || old.t > run.prev.t) { ingest(old); state = old; }
     }
   } else if (message.type === 'state') {
-    stateTime = clock() - lag(message.relay_clock) - message.delay_s;
+    stateTime = clock() - net.lag(message.relay_clock) - message.delay_s;
+    cameras.robotVideo(message.video);
     state = message;
     ingest(message);
   }
   dirty = true;
 }
 
-function onPicture(buffer) {
-  const bytes = new Uint8Array(buffer);
-  const end = bytes.indexOf(10);
-  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)));
-  const old = pictures[header.kind];
-  if (old && old.url !== shownUrl) URL.revokeObjectURL(old.url);
-  pictures[header.kind] = {
-    time: clock() - lag(header.relay_clock) - header.age_s,
-    url: URL.createObjectURL(new Blob([bytes.subarray(end + 1)], { type: 'image/jpeg' })),
-  };
-}
-
 // ---------- values ----------
-const data = (s, topic) => (s && s[topic] && s[topic].data) || {};
-const fresh = (s, topic) => Boolean(s && s[topic] && s[topic].age_s < TOPIC_OLD_S);
-const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
 const missing = () => (hello && hello.source === 'replay' ? 'not recorded' : '-');
 const num = (v, digits, unit = '') => (isNumber(v) ? v.toFixed(digits) + unit : null);
 const text = (v) => (v === undefined || v === null || v === '' ? null : String(v));
@@ -169,8 +124,8 @@ function rows(id, list, stateAge) {
 
 function controlText(mav) {
   if (mav.armed === undefined) return null;
-  if (!mav.armed) return 'disarmed';
-  return mav.enabled ? 'armed, control ON' : 'armed, control off';
+  if (!mav.armed) return 'off (switch on the robot)';
+  return mav.enabled ? 'ON' : 'off';
 }
 
 function drawText(stateAge, realAge) {
@@ -213,7 +168,7 @@ function drawText(stateAge, realAge) {
     ['Pixhawk heartbeat', 'mavlink', yes(mav.hb_ok)], ['Odometry ok', 'mavlink', yes(mav.odom_ok)],
   ], stateAge);
   const age = (topic) => (state && state[topic] ? num(state[topic].age_s + realAge, 1, ' s') : null);
-  const picture = (kind) => (pictures[kind] ? num(clock() - pictures[kind].time, 1, ' s') : null);
+  const picture = (kind) => num(cameras.age(kind), 2, ' s');
   rows('ages', [
     ['Camera (robot says)', 'lane', num(ages.camera, 3, ' s')], ['Lidar (robot says)', 'lane', num(ages.scan, 3, ' s')],
     ['Odometry (robot says)', 'lane', num(ages.odom, 3, ' s')],
@@ -282,18 +237,6 @@ function canvas(id) {
   g.clearRect(0, 0, w, h);
   g.font = '11px system-ui, sans-serif';
   return { g, w, h };
-}
-
-function toOdom([x, y, degrees], [forward, left]) {
-  const a = degrees * Math.PI / 180;
-  return [x + forward * Math.cos(a) - left * Math.sin(a), y + forward * Math.sin(a) + left * Math.cos(a)];
-}
-
-// The only transform on the map: one fixed shift and rotation, from the start alignment.
-function toTrack(align, [x, y]) {
-  const a = (align.track[2] - align.odom[2]) * Math.PI / 180;
-  const dx = x - align.odom[0], dy = y - align.odom[1];
-  return [align.track[0] + dx * Math.cos(a) - dy * Math.sin(a), align.track[1] + dx * Math.sin(a) + dy * Math.cos(a)];
 }
 
 let mapView = null;                                   // which part of the world is visible
@@ -395,10 +338,10 @@ function drawWalls(g, px, align, w, h) {
   if (run.walls.length) g.drawImage(wallLayer, 0, 0, w, h);
 }
 
-function drawLidar() {
-  const c = canvas('lidar');
+function drawLidar(id) {
+  const c = canvas(id);
   if (!c) return;
-  const { g, w, h } = c, scale = w / 3.2, cx = w / 2, cy = h * 0.55;
+  const { g, w, h } = c, scale = Math.min(w, h) / 3.2, cx = w / 2, cy = h * 0.55;
   const px = ([forward, left]) => [cx - left * scale, cy - forward * scale];
   g.strokeStyle = '#2a323a'; g.fillStyle = '#93a0ad'; g.lineWidth = 1;
   for (const r of [0.5, 1, 1.5]) { g.beginPath(); g.arc(cx, cy, r * scale, 0, 7); g.stroke(); g.fillText(r + ' m', cx + 3, cy - r * scale + 12); }
@@ -435,7 +378,7 @@ function drawChart(id, title, series, minimum) {
 
 // ---------- signal, picture, main loop ----------
 function drawSignal(stateAge) {
-  const relayUp = net.ws.readyState === WebSocket.OPEN && clock() - net.lastMessage < SIGNAL_S;
+  const relayUp = net.up();
   const live = relayUp && stateAge < SIGNAL_S;
   // Last seen: from this page if it saw the robot, otherwise what the relay remembers.
   let seen = stateTime === null ? null : stateAge;
@@ -454,40 +397,62 @@ function drawSignal(stateAge) {
   return live;
 }
 
-function drawPicture(debug, live) {
-  const wanted = debug ? 'debug' : 'raw';
-  // If the wanted picture is not arriving, show the other one and say so.
-  const other = debug ? 'raw' : 'debug';
-  const age = (kind) => (pictures[kind] ? clock() - pictures[kind].time : Infinity);
-  const kind = age(wanted) > TOPIC_OLD_S && age(other) < TOPIC_OLD_S ? other : wanted;
-  const picture = pictures[kind];
-  $('frame').hidden = !picture;
-  if (picture && picture.url !== shownUrl) {
-    const old = shownUrl;
-    shownUrl = picture.url;
-    $('frame').src = picture.url;
-    if (old && !Object.values(pictures).some((p) => p.url === old)) URL.revokeObjectURL(old);
-  }
+// How the picture can look: [cameras, look (CSS class), overlay]
+const MODES = {
+  camera: [['raw'], '', ''], lanes: [['debug'], '', ''], both: [['raw', 'debug'], '', ''], nfs: [['raw'], 'nfs', 'nfs'],
+  radar: [['raw'], 'corner', 'radar'], night: [['raw'], 'night', ''], heat: [['raw'], 'heat', ''],
+};
+let mode = 'camera';
+
+function setMode(name) {
+  mode = MODES[name] ? name : 'camera';
+  localStorage.setItem('mode', mode);
+  const [kinds, look, overlay] = MODES[mode];
+  $('picture').className = `${look} ${kinds.length === 2 ? 'two' : ''}`;
+  $('cam2').hidden = kinds.length < 2;
+  $('nfsHud').hidden = overlay !== 'nfs';
+  $('radar').hidden = overlay !== 'radar';
+  for (const button of $('modes').children) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  cameras.show(kinds);
+  dirty = true;
+}
+
+function drawPicture(live) {
+  const [kinds] = MODES[mode];
+  const old = kinds.filter((kind) => cameras.age(kind) > TOPIC_OLD_S);
+  const name = { raw: 'camera picture', debug: 'lane picture' };
   let note = '';
-  if (!picture) note = 'no picture yet';
-  else if (live && age(kind) > TOPIC_OLD_S) note = `OLD PICTURE, ${age(kind).toFixed(0)} s`;
-  else if (kind !== wanted) note = debug ? 'annotated picture missing, showing camera' : 'camera picture missing, showing annotated';
+  if (live && old.length) {
+    const age = cameras.age(old[0]);
+    note = age === Infinity ? `no ${name[old[0]]} yet` : `old ${name[old[0]]}, ${age.toFixed(0)} s`;
+    if (old[0] === 'debug' && state.control && state.control.state === 'manual') note = 'no lane picture: a human is driving';
+  }
   $('pictureNote').textContent = note;
   $('pictureNote').hidden = !note;
 }
 
+// Runs with the screen, so video is as smooth and as fresh as it can be.
+function paint() {
+  const [kinds, , overlay] = MODES[mode];
+  cameras.paint($('cam1'), kinds[0]);
+  if (kinds[1]) cameras.paint($('cam2'), kinds[1]);
+  if (overlay === 'nfs') nfsHud($('nfsHud'), state, hello);
+  requestAnimationFrame(paint);
+}
+
 function tick() {
-  checkConnection();
+  net.check();
   const stateAge = stateTime === null ? Infinity : clock() - stateTime;
   const live = drawSignal(stateAge);
   const debug = $('debug').checked;
-  drawPicture(debug, live);
+  drawPicture(live);
   drawText(live ? stateAge : 0, stateAge);  // without a signal the whole page is greyed out instead
   if (!dirty) return;
   dirty = false;
   drawMap();
+  if (mode === 'radar') drawLidar('radar');
   if (debug) {
-    drawLidar();
+    drawLidar('lidar');
     drawChart('chartSpeed', 'speed, m/s', [['speedCmd', 'commanded', '#ffb03b'], ['speed', 'measured', '#4cc3ff']], 0.2);
     drawChart('chartTurn', 'turn, rad/s', [['turnCmd', 'commanded', '#ffb03b'], ['turn', 'measured', '#4cc3ff']], 0.5);
     drawChart('chartLane', 'lane', [['error', 'lane error', '#c39bff'], ['gap', 'gap beside block, m', '#4fc98a']], 1);
@@ -502,6 +467,9 @@ function applyDebug() {
 }
 $('debug').addEventListener('change', applyDebug);
 window.addEventListener('resize', () => { dirty = true; });
+for (const button of $('modes').children) button.addEventListener('click', () => setMode(button.dataset.mode));
 applyDebug();
-connect();
+setMode(localStorage.getItem('mode'));
+net.connect();
 setInterval(tick, 100);
+paint();

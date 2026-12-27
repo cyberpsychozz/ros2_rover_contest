@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Robot live view</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/live.js" defer></script>
+  <script src="/nfs.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -12,17 +14,30 @@
     <span id="signal" class="chip" role="status">connecting</span>
     <span id="source" class="chip" hidden></span>
     <span id="run"></span>
+    <span id="viewers"></span>
+    <a id="driveLink" class="chip" href="/drive" hidden>Drive</a>
     <label class="toggle"><input type="checkbox" id="debug"> Debug</label>
   </header>
 
   <main id="main">
     <section id="cameraBox">
       <div id="picture">
-        <img id="frame" alt="Robot camera" hidden>
+        <canvas id="cam1" class="cam" role="img" aria-label="Robot camera"></canvas>
+        <canvas id="cam2" class="cam" role="img" aria-label="Second robot picture" hidden></canvas>
+        <canvas id="radar" hidden></canvas>
+        <canvas id="nfsHud" hidden></canvas>
         <div id="pictureNote">no picture yet</div>
         <div id="noSignal" hidden><b>NO SIGNAL</b><span id="noSignalWhy"></span></div>
       </div>
+      <div id="modes" role="group" aria-label="Picture">
+        <button type="button" data-mode="camera">Camera</button><button type="button" data-mode="lanes">Lanes</button><button type="button" data-mode="both">Both</button><button type="button" data-mode="nfs">NFS</button><button type="button" data-mode="radar">Radar</button><button type="button" data-mode="night">Night</button><button type="button" data-mode="heat">Heat</button>
+      </div>
       <div id="hud"></div>
+    </section>
+
+    <section id="boardBox">
+      <h2>Soundboard: it plays on the robot</h2>
+      <div id="board" class="board"></div>
     </section>
 
     <section id="mapBox">

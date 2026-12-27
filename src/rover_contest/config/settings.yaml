@@ -65,6 +65,25 @@ live_view:
 hud:
   ros__parameters:
     hud_enabled: true             # start_robot.sh starts and stops it with every run. false: no HUD
+    # The rest is for hud/remote.py (phone control). Restart it after a change:
+    #   systemctl --user restart robocar-remote
+    hud_prepare_tries: 3          # how often to try starting lidar, camera and race code after power-on
+    hud_zero_wait_s: 6.0          # Zero waits this long for steady readings, then zeroes anyway
+    hud_code_valid_s: 1800        # the owner code is replaced after this time
+    hud_manual_max_speed: 0.42    # slider at the end; the bridge allows no more than start_linear
+    hud_manual_min_speed: 0.10    # slider just off the middle; slower than this the wheels do not turn
+    hud_manual_max_turn: 0.85     # rad/s, slider at the end; the bridge allows no more than max_angular
+    hud_drive_timeout_s: 0.4      # no slider data for this long: stand still
+    hud_manual_idle_s: 60.0       # phone gone for this long: back to the race code, motors off
+    hud_video_encoder: auto       # auto, h264_rkmpp (video chip) or libx264 (processor)
+    # Per picture stream: [width, pictures per second, kbit/s]. Goes down the list when the network is slow.
+    hud_video_levels: [[640, 15, 1200], [480, 12, 600], [320, 8, 250]]
+    # Sound, for hud/sound.py. Restart it after a change: systemctl --user restart robocar-sound
+    # The volumes are set on the phone, the sound files are in ~/hud/sounds (see hud/mixer.py)
+    hud_duck_db: 4.0              # how much quieter everything else gets while the driver talks
+    hud_driver_gap_s: 8.0         # the driver stays silent this long after a line
+    hud_song_fade_s: 1.0          # fade from one song to the next
+    hud_board_max_s: 15.0         # longer soundboard files are cut off here
 
 lane_follower:
   ros__parameters:

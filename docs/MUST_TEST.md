@@ -12,6 +12,14 @@ Write the run's name (`run_...`) and the result into the table.
 | 3 | New live view does not disturb driving | not tried on the robot | `6f2ce5a` | |
 | 4 | Bigger picture buffer | **not built yet**, only proven on the Mac | `6f2ce5a` (default buffer) | |
 | 5 | Engine sound during a lap | no lap result noted yet | do not start it | |
+| 6 | Video encoder on the Orange Pi | measured only on the Mac | `hud_video_levels` lower | |
+| 7 | Power-on, carry it around, Zero, Start, Stop | worked with a fake robot | `hud/deploy/on_robot.sh uninstall` | |
+| 8 | Full lap with phone program and video, compared with test 1 | not tried on the robot | uninstall | |
+| 9 | Full lap with sound and about 5 viewers | not tried on the robot | `systemctl --user disable --now robocar-sound` | |
+| 10 | Driving with the sliders | worked with a fake robot | do not use it | |
+
+Tests 6 to 10 are the branch `features/hud_improvements` (`hud/README.md`). **Stop changing things 1.5 h before the race**
+and drive one more full lap with exactly the setup for the race. Whatever is not solid by then is uninstalled.
 
 ## The known working version: `6f2ce5a`
 

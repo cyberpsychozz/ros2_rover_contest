@@ -23,7 +23,7 @@ from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image, LaserScan
 from std_msgs.msg import String
 
-from sender import RunState, Sender, load_sender_config, load_track, read_meta, start_pose
+from sender import RunState, Sender, load_sender_config, load_track, phone_program_runs, read_meta, start_pose
 
 HERE = Path(__file__).resolve().parent
 NICE = 15               # low priority: driving always gets the processor first
@@ -120,6 +120,9 @@ def main() -> None:
                         help='which pictures to send; at most 5 per second in total')
     parser.add_argument('--allow-plain-ws', action='store_true', help='allow ws:// to another computer (local mode)')
     args = parser.parse_args()
+    if phone_program_runs():
+        print('[hud] not needed: the phone program (remote.py) already sends everything', flush=True)
+        return
     os.nice(NICE)
     url, token = load_sender_config(args.config, args.relay, args.allow_plain_ws)
     track = load_track(args.track)
@@ -134,6 +137,8 @@ def main() -> None:
     node = HudNode(state, args.runs_dir, kinds)
     sender = Sender(url, token, state, 'robot', decode)
     sender.start()
+    # The phone program can also start later.
+    node.create_timer(1.0, lambda: rclpy.shutdown() if phone_program_runs() else None)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

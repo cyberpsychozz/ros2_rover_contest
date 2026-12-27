@@ -6,9 +6,11 @@ to install anything on it before the race. We need very little: connect, send, r
 import base64
 import hashlib
 import os
+import select
 import socket
 import ssl
 import struct
+import time
 from urllib.parse import urlsplit
 
 TEXT, BINARY, CLOSE, PING, PONG = 0x1, 0x2, 0x8, 0x9, 0xA
@@ -107,6 +109,47 @@ class WsClient:
                 self.send(PONG, data)
             elif opcode == CLOSE:
                 raise WsError('relay closed the connection')
+
+    def poll_text(self, timeout: float) -> str | None:
+        """Like receive_text, but gives up after `timeout`. Half a message stays in the buffer for the next call."""
+        end = time.monotonic() + timeout
+        while True:
+            frame = self._whole_frame()
+            if frame is None:
+                left = max(0.0, end - time.monotonic())
+                waiting = getattr(self.sock, 'pending', lambda: 0)()     # already decrypted, select cannot see it
+                if not waiting and not select.select([self.sock], [], [], left)[0]:
+                    return None
+                try:
+                    self._read_more()
+                except TimeoutError:
+                    return None
+                continue
+            opcode, data = frame
+            if opcode == TEXT:
+                return data.decode('utf-8', 'replace')
+            if opcode == PING:
+                self.send(PONG, data)
+            elif opcode == CLOSE:
+                raise WsError('relay closed the connection')
+
+    def _whole_frame(self):
+        """(opcode, data) if a complete message has arrived, otherwise None and the buffer is unchanged."""
+        if len(self.buffer) < 2:
+            return None
+        size, start = self.buffer[1] & 0x7F, 2
+        if size >= 126:
+            start = 4 if size == 126 else 10
+            if len(self.buffer) < start:
+                return None
+            size = int.from_bytes(self.buffer[2:start], 'big')
+        if size > MAX_INCOMING:
+            raise WsError('relay message too long')
+        if len(self.buffer) < start + size:
+            return None
+        opcode, data = self.buffer[0] & 0x0F, self.buffer[start:start + size]
+        self.buffer = self.buffer[start + size:]
+        return opcode, data
 
     def close(self) -> None:
         try:
