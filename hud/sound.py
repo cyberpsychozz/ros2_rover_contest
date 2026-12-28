@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import rclpy
 from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -24,6 +25,7 @@ from std_msgs.msg import String
 
 from mixer import BLOCK, Mixer, stage_of
 
+JACK_SWITCHES = ('OUT1', 'Headphone', 'hp switch')     # OUT1 off = silent jack
 REPO = Path(__file__).resolve().parent.parent
 NEWEST_ONLY = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
 
@@ -34,7 +36,7 @@ class Engine:
     def __init__(self, synth, signals, convert) -> None:
         self.synth, self.signals, self.convert = synth, signals, convert
         self.rest = np.zeros((0, 2), np.int16)
-        self.on = True
+        self.on = False
 
     def __call__(self) -> np.ndarray:
         car = self.synth.car
@@ -56,6 +58,7 @@ class SoundNode(Node):
         self.mixer, self.signals, self.engine = mixer, signals, engine
         self.lane, self.enabled, self.save_at = {}, False, None
         self.create_subscription(TwistStamped, '/cmd_vel', self.on_cmd, NEWEST_ONLY)
+        self.create_subscription(Odometry, '/odom', self.on_odom, NEWEST_ONLY)
         self.create_subscription(String, '/mavlink/status', self.on_mavlink, NEWEST_ONLY)
         self.create_subscription(String, '/lane/status', self.on_lane, NEWEST_ONLY)
         self.create_subscription(String, '/hud/sound', self.on_order, 10)
@@ -73,6 +76,9 @@ class SoundNode(Node):
     def on_cmd(self, msg: TwistStamped) -> None:
         self.signals.cmd_vel(time.monotonic(), msg.twist.linear.x)
 
+    def on_odom(self, msg: Odometry) -> None:
+        self.signals.odom(time.monotonic(), msg.twist.twist.linear.x)
+
     def on_mavlink(self, msg: String) -> None:
         data = self.parse(msg)
         self.enabled = bool(data.get('enabled'))
@@ -81,7 +87,6 @@ class SoundNode(Node):
 
     def on_lane(self, msg: String) -> None:
         self.lane = self.parse(msg)
-        self.signals.lane(self.lane)
         self.follow()
 
     def follow(self) -> None:
@@ -104,6 +109,24 @@ class SoundNode(Node):
         if self.save_at and time.monotonic() > self.save_at:
             self.save_at = None
             self.mixer.save()
+
+
+def keep_jack_on(aux_device, quit_now: threading.Event) -> None:
+    """A safety net in case something switches the jack off. 'hp switch' may read "off" while nothing plays, that is normal."""
+    told = ''
+    while not quit_now.is_set():
+        problem = ''
+        try:
+            card = aux_device().split('CARD=')[1].split(',')[0]
+            for switch in JACK_SWITCHES:
+                done = subprocess.run(['amixer', '-q', '-c', card, 'sset', switch, 'on'], capture_output=True, text=True, timeout=5)
+                problem = problem or (done.stderr.strip() if done.returncode else '')
+        except (OSError, subprocess.SubprocessError) as error:
+            problem = str(error)
+        if problem and problem != told:
+            print(f'[sound] cannot switch the AUX jack on: {problem}', flush=True)
+        told = problem
+        quit_now.wait(3.0)
 
 
 def play(mixer: Mixer, car, open_speaker, quit_now: threading.Event) -> None:
@@ -171,6 +194,8 @@ def main() -> None:
     rclpy.init()
     node = SoundNode(mixer, signals, engine)
     threading.Thread(target=mixer.load, daemon=True).start()
+    if not args.to_file and not args.device:
+        threading.Thread(target=keep_jack_on, args=(aux_device, quit_now), daemon=True).start()
     playing = threading.Thread(target=play, args=(mixer, synth.car, open_speaker, quit_now), daemon=True)
     playing.start()
     try:
