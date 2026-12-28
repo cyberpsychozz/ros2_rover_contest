@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Robot: util</title>
+  <link rel="stylesheet" href="/util.css">
+  <script src="/live.js" defer></script>
+  <script src="/util.js" defer></script>
+</head>
+<body>
+<main id="ui">
+  <header><b id="state">-</b><span id="note"></span><a id="back" href="/">BACK</a><button id="turn" type="button">TURN</button></header>
+  <div id="panels">
+    <section class="panel" id="p-lane"><button class="bar" type="button" aria-expanded="false"><b>lane camera</b><span></span></button><div class="body"><canvas id="cam" role="img" aria-label="Robot camera"></canvas></div></section>
+    <section class="panel" id="p-lidar"><button class="bar" type="button" aria-expanded="false"><b>lidar</b><span></span></button><div class="body"><canvas id="lidar"></canvas></div></section>
+    <section class="panel" id="p-track"><button class="bar" type="button" aria-expanded="false"><b>track</b><span></span></button><div class="body"><canvas id="track"></canvas></div></section>
+    <section class="panel" id="p-odom"><button class="bar" type="button" aria-expanded="false"><b>odom</b><span></span></button><div class="body"><canvas id="odom"></canvas></div></section>
+    <section class="panel" id="p-graphs"><button class="bar" type="button" aria-expanded="false"><b>graphs</b><span></span></button><div class="body"><canvas id="graphs"></canvas></div></section>
+    <section class="panel" id="p-data"><button class="bar" type="button" aria-expanded="false"><b>data</b><span></span></button><div class="body"><div id="data" tabindex="0" aria-label="Telemetry"><div id="columns"></div></div></div></section>
+  </div>
+  <ol id="log" aria-label="Log"></ol>
+  <div id="controls" hidden>
+    <button type="button" data-cmd="zero">ZERO</button>
+    <button type="button" data-cmd="start">START RUN</button>
+    <button type="button" data-cmd="manual_on">DRIVE</button>
+    <button type="button" data-cmd="prepare"></button>
+    <button type="button" data-hold="0,-1">LEFT</button>
+    <button type="button" data-hold="1,0">FORWARD</button>
+    <button type="button" data-hold="-1,0">BACK</button>
+    <button type="button" data-hold="0,1">RIGHT</button>
+    <button type="button" id="engine"></button>
+    <button type="button" id="audio"></button>
+    <button type="button" id="quiet">QUIET</button>
+    <button type="button" id="copy">COPY JSON</button>
+    <button type="button" id="stop">STOP</button>
+  </div>
+</main>
+</body>
+</html>

@@ -22,7 +22,7 @@ the soundboard need the owner's cookie. If phone, internet, relay or `remote.py`
 | `video_test.py` | Compares video settings on recorded pictures, also on simulated bad networks |
 | `wsclient.py` | Small WebSocket client, standard library only |
 | `make_config.py` | Creates config files with random secrets |
-| `static/` | The page |
+| `static/` | The pages: `/` for everybody and `/drive` for the owner share `app.js`; `/util` has all numbers; `keys/` are the soundboard pictures |
 | `tests/` | `python -m pytest tests` |
 | `tests/fake_robot/` | The real robot programs with pretend hardware in the `ros2` container: `run.sh`, then `check.py` |
 | `deploy/` | Services and install script for the robot, nginx and service for the VPS |
@@ -87,20 +87,29 @@ sudo apt install ffmpeg
 After new code: `systemctl --user restart robocar-remote robocar-sound`. Settings: block `hud` in `settings.yaml`.
 
 **Become the owner:** open `/owner` and enter the code. It works once, the browser then stays the owner for 30 days.
+**Everything at once:** `/util` shows every value the robot sends, graphs, map, lidar and the lane picture. Anybody with the
+passcode can look, only the owner gets the buttons there.
 **Visitors:** `https://ros.gehrman.me/login#PASSCODE` logs in by itself, so it can go into a QR code.
 
 **Start/kill engine** on the owner's page plays an engine starting or dying. It changes only the sound, never the motors.
-The engine is on after power-on and is heard only with AUDIO ON.
+The engine is off after power-on (`self.on` in `sound.py`, class `Engine`) and is heard only with AUDIO ON.
 
 **Sounds:** any format ffmpeg reads, in `~/hud/sounds` on the robot. Restart `robocar-sound` after adding files.
 
 ```text
-board/*.mp3              soundboard, the file name is the button
+board/*.mp3              soundboard, the file name picks the button: boom.mp3 gets static/keys/boom.webp
 songs/<stage>/*          loops from that stage on; songs/default/* for stages without their own
 driver/<stage or event>/*    one is picked at random
 stages: idle wait_green start blocks parking gate finish done
 events: brake_hold avoiding_obstacle obstacle lane_lost
 ```
+
+The deck shows the 19 sounds listed at the top of `static/app.js`; a sound that is not on the robot is dark. One slot is left:
+the first file without a picture gets it, with its name. For more, add a picture and a line in `app.js`.
+**QUIET** switches AUDIO off for 1.6 s: the robot then throws away everything that was playing.
+
+**Map on `/` and `/drive`:** the robot's own position drifts, so on autopilot the map puts it on the nearest piece of road that
+fits the checkpoint. The raw position is on `/util`.
 
 ## Robot, one-way version
 

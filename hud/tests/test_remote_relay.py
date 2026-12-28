@@ -98,6 +98,19 @@ def test_viewer_cookie_is_not_an_owner_cookie():
     run(check())
 
 
+def test_util_page_is_for_everybody_with_the_passcode():
+    async def check():
+        async with Server() as server:
+            page = await server.http.get(server.url + '/util', allow_redirects=False)
+            assert page.headers['Location'] == '/login'
+            for path in ('/util.js', '/keys/boom.webp'):
+                assert (await server.http.get(server.url + path)).status == 401
+            async with second_person(server) as other:
+                for path in ('/', '/app.js', '/util', '/util.js', '/util.css', '/keys/boom.webp'):
+                    assert (await other.get(server.url + path, allow_redirects=False)).status == 200
+    run(check())
+
+
 def test_only_the_owner_commands_the_robot():
     async def check():
         async with Server() as server:

@@ -1,5 +1,5 @@
 'use strict';
-// Shared by the viewer page (app.js) and the driving page (drive.js): connection, pictures, small helpers.
+// Shared by the live and driving pages (app.js) and the utility page (util.js): connection, pictures, small helpers.
 // Text from the robot is only ever put on a page with textContent, never as HTML.
 
 const SIGNAL_S = 1.5;     // no state for this long = NO SIGNAL
@@ -166,35 +166,9 @@ class Cameras {
   }
 }
 
-// ---------- soundboard ----------
-class Soundboard {
-  constructor(box, net) { this.box = box; this.net = net; this.key = ''; }
-
-  names(names) {
-    if (names.join('\n') === this.key) return;
-    this.key = names.join('\n');
-    this.box.replaceChildren(...names.map((name, id) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = name;
-      button.style.setProperty('--hue', (id * 47) % 360);
-      button.addEventListener('click', () => this.net.send({ cmd: 'sound', id }));
-      return button;
-    }));
-    if (!names.length) this.box.textContent = 'No sounds on the robot yet.';
-  }
-
-  flash(id) {                   // somebody, somewhere, pressed it
-    const button = this.box.children[id];
-    if (!button) return;
-    button.classList.remove('hit');
-    void button.offsetWidth;    // restarts the animation
-    button.classList.add('hit');
-  }
-
-  wait(seconds) {
-    this.box.classList.add('waiting');
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.box.classList.remove('waiting'), Math.max(200, seconds * 1000));
-  }
-}
+// ---------- quiet ----------
+// The robot has no order for this. But when AUDIO is off for a moment it throws away everything that was playing.
+const QUIET_S = 1.6;
+let quietUntil = 0;
+function quiet(net) { if (!quietUntil && net.send({ cmd: 'audio', on: false })) quietUntil = clock() + QUIET_S; }
+function quietTick(net) { if (quietUntil && clock() > quietUntil && net.up() && net.send({ cmd: 'audio', on: true })) quietUntil = 0; }

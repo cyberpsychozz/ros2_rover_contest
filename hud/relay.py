@@ -39,8 +39,10 @@ LEVELS = {'master', 'engine', 'songs', 'driver', 'board'}
 ROBOT_SILENT_S = 5.0         # drop the robot connection after this much silence
 ROBOT_BUSY_S = 2.0           # a second sender is refused while the first was heard this recently
 HISTORY = 1500               # about 5 minutes at 5 messages per second
-FILES = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/live.js': 'live.js', '/nfs.js': 'nfs.js',
-         '/drive': 'drive.html', '/drive.js': 'drive.js', '/drive.css': 'drive.css', '/login.js': 'login.js'}
+FILES = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/live.js': 'live.js',
+         '/drive': 'drive.html', '/login.js': 'login.js',
+         '/util': 'util.html', '/util.js': 'util.js', '/util.css': 'util.css',
+         **{f'/keys/{p.name}': f'keys/{p.name}' for p in (STATIC / 'keys').glob('*.webp')}}     # soundboard pictures
 OPEN = {'/login', '/login.js', '/owner', '/robot', '/video', '/commands'}   # these check for themselves
 
 
@@ -556,7 +558,7 @@ def make_app(config: dict) -> web.Application:
     async def guard(request: web.Request, handler):
         """Everything needs the passcode, except the login page and the robot (own token)."""
         if request.path not in OPEN and not relay.logged_in(request):
-            if request.path == '/':
+            if request.path in ('/', '/util'):
                 raise web.HTTPFound('/login')
             raise web.HTTPUnauthorized(text='log in first')
         return await handler(request)
@@ -566,7 +568,8 @@ def make_app(config: dict) -> web.Application:
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'same-origin',
-            'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; "
+            'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                                       "font-src 'self' https://fonts.gstatic.com; img-src 'self' blob:; "
                                        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         })
 

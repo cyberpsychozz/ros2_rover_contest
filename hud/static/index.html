@@ -1,68 +1,59 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="is-viewer">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0d0e0b">
   <title>Robot live view</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/live.js" defer></script>
-  <script src="/nfs.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header>
-    <span id="signal" class="chip" role="status">connecting</span>
-    <span id="source" class="chip" hidden></span>
-    <span id="run"></span>
-    <span id="viewers"></span>
-    <a id="driveLink" class="chip" href="/drive" hidden>Drive</a>
-    <label class="toggle"><input type="checkbox" id="debug"> Debug</label>
+<main id="ui">
+  <div id="cam"><canvas id="picture" role="img" aria-label="Robot camera"></canvas></div>
+  <div id="grade"></div>
+  <canvas id="map" aria-label="Map"></canvas>
+
+  <div id="zoneL" class="zone driver-only" role="slider" aria-label="Speed"></div>
+  <div id="zoneR" class="zone driver-only" role="slider" aria-label="Turn"></div>
+  <div id="stickL" class="stick driver-only"><i></i><b></b></div>
+  <div id="stickR" class="stick wide driver-only"><i></i><b></b></div>
+
+  <header id="bar">
+    <span id="mode" role="status">CONNECTING</span><span id="note"></span>
+    <span id="stars" aria-label="How wild the crowd is"></span>
+    <span id="link"><svg viewBox="0 0 20 16"><path d="M1 12h2.600v3H1zM5.500 9h2.600v6H5.500zM10 5.500h2.600V15H10zM14.500 2h2.600v13h-2.600z"/></svg><b></b></span>
+    <span id="eyes"><svg viewBox="0 0 22 16"><path d="M1 8c5-8 15-8 20 0-5 8-15 8-20 0z" fill="none" stroke="currentColor" stroke-width="1.800"/><circle cx="11" cy="8" r="3"/></svg><b></b></span>
+    <button id="flip" class="driver-only" aria-label="Turn the page the other way round"><svg viewBox="0 0 20 20"><path d="M3.500 8A7 7 0 0 1 16 6M16.500 12A7 7 0 0 1 4 14M16.500 2v4.300h-4.300M3.500 18v-4.300h4.300" fill="none" stroke="currentColor" stroke-width="1.900"/></svg></button>
   </header>
 
-  <main id="main">
-    <section id="cameraBox">
-      <div id="picture">
-        <canvas id="cam1" class="cam" role="img" aria-label="Robot camera"></canvas>
-        <canvas id="cam2" class="cam" role="img" aria-label="Second robot picture" hidden></canvas>
-        <canvas id="radar" hidden></canvas>
-        <canvas id="nfsHud" hidden></canvas>
-        <div id="pictureNote">no picture yet</div>
-        <div id="noSignal" hidden><b>NO SIGNAL</b><span id="noSignalWhy"></span></div>
-      </div>
-      <div id="modes" role="group" aria-label="Picture">
-        <button type="button" data-mode="camera">Camera</button><button type="button" data-mode="lanes">Lanes</button><button type="button" data-mode="both">Both</button><button type="button" data-mode="nfs">NFS</button><button type="button" data-mode="radar">Radar</button><button type="button" data-mode="night">Night</button><button type="button" data-mode="heat">Heat</button>
-      </div>
-      <div id="hud"></div>
-    </section>
+  <canvas id="tach" aria-label="Speed"></canvas>
+  <div id="lap"><div class="track"><i></i></div><p><b id="dist"></b><b id="time"></b></p></div>
+  <p id="objective"></p>
+  <div id="toast"><div></div><p><small>on the robot now</small><b></b></p></div>
+  <div id="banner"><b></b><span></span></div>
 
-    <section id="boardBox">
-      <h2>Soundboard: it plays on the robot</h2>
-      <div id="board" class="board"></div>
-    </section>
+  <div id="tools">
+    <button data-tool="view"><i><svg viewBox="0 0 24 24"><path d="M3 7.500h4l1.600-2.500h6.800L17 7.500h4v11.500H3z"/><circle cx="12" cy="13" r="3.600"/></svg></i><span></span></button>
+    <a href="/util" data-tool="util" aria-label="All data"><i><svg viewBox="0 0 24 24"><path d="M3.500 3.500v17h17"/><path d="M7 15.500l3.500-5 3.500 3 5.500-8"/></svg></i></a>
+    <a href="/drive" data-tool="drive" class="viewer-only" aria-label="Drive" hidden><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.200"/><path d="M3.300 10.500l6.600.8M20.700 10.500l-6.600.8M12 14.200V21"/></svg></i></a>
+    <button data-tool="light" class="driver-only"><i><svg viewBox="0 0 24 24"><rect x="7.500" y="2" width="9" height="20" rx="3"/><circle cx="12" cy="7" r="1.600"/><circle cx="12" cy="12" r="1.600"/><circle class="go" cx="12" cy="17" r="1.900"/></svg></i><span></span></button>
+    <button data-tool="engine" class="driver-only"><i><svg viewBox="0 0 24 24"><circle cx="7.500" cy="12" r="4.500"/><path d="M12 12h10v4M18 12v3"/></svg></i><span></span></button>
+  </div>
 
-    <section id="mapBox">
-      <h2>Map: raw /odom, not corrected</h2>
-      <canvas id="map"></canvas>
-      <div class="legend">
-        <span class="k trail">trail</span><span class="k stage">stage</span><span class="k block">block counted</span>
-        <span class="k stop">stop</span><span class="k fault">fault</span><span class="k wall">lidar</span>
-      </div>
-      <div id="align"></div>
-      <div id="mapNumbers" class="rows wide"></div>
-    </section>
+  <div id="actions" class="driver-only">
+    <button id="zero"><span>ZERO</span></button><button id="start"><span>START RUN</span></button><button id="manual"><span>DRIVE</span></button>
+  </div>
+  <button id="horn" class="driver-only" aria-label="Honk"></button>
+  <button id="stop" class="driver-only"><span>STOP</span></button>
 
-    <section class="dbg"><h2>Last 20 s</h2>
-      <canvas id="chartSpeed" class="chart"></canvas>
-      <canvas id="chartTurn" class="chart"></canvas>
-      <canvas id="chartLane" class="chart"></canvas>
-    </section>
-    <section class="dbg"><h2>Lidar from above (up = forward)</h2><canvas id="lidar"></canvas></section>
-    <section class="dbg"><h2>Lane and blocks</h2><div id="lane" class="rows"></div></section>
-    <section class="dbg"><h2>Course</h2><div id="course" class="rows"></div></section>
-    <section class="dbg"><h2>Driving</h2><div id="driving" class="rows"></div><div id="motors"></div></section>
-    <section class="dbg"><h2>Ages and delay</h2><div id="ages" class="rows"></div></section>
-    <section class="dbg"><h2>Warnings</h2><div id="warnings"></div></section>
-    <section class="dbg"><h2>Run</h2><div id="runInfo" class="rows"></div></section>
-  </main>
+  <section id="deck" aria-label="Sound deck">
+    <button id="tab" aria-expanded="false"><i></i><span>SOUND DECK</span></button>
+    <div id="keys"></div>
+    <div id="dials" class="driver-only"></div>
+  </section>
+</main>
 </body>
 </html>
