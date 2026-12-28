@@ -73,3 +73,23 @@ def test_obstacle_is_checked_in_direction_of_motion():
     assert not blocked(forward, -0.20)
     assert blocked(behind, -0.20)
     assert not blocked(behind, 0.34)
+
+
+def test_race_starts_without_green_when_disabled_or_manual_start():
+    config = Path(__file__).parents[1] / 'config' / 'track.yaml'
+    track = Track(yaml.safe_load(config.read_text(encoding='utf-8')))
+    camera = Observations()
+    camera.signal = 'red'
+    empty_scan = np.empty((0, 2))
+    pose = track.spawn
+
+    auto_mission = Mission(track, mode='race', wait_for_green=False)
+    auto_mission.step(0, pose, 0, 0, empty_scan, camera, 0)
+    assert auto_mission.state == 'to_brake'
+
+    manual_mission = Mission(track, mode='race', wait_for_green=True)
+    manual_mission.step(0, pose, 0, 0, empty_scan, camera, 0)
+    assert manual_mission.state == 'wait_start'
+    manual_mission.start_now()
+    manual_mission.step(1, pose, 0, 0, empty_scan, camera, 1)
+    assert manual_mission.state == 'to_brake'

@@ -5,3 +5,5 @@
 /src/vendor/
 __pycache__/
 .pytest_cache/
+.DS_Store
+/tools/robot.conf

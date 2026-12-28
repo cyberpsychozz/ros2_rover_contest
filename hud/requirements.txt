@@ -1,0 +1,2 @@
+# Only the relay needs this. The robot needs nothing beyond what the race code already uses.
+aiohttp>=3.9,<4

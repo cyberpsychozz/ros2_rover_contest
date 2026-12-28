@@ -1,0 +1,20 @@
+# systemd unit for the relay on the VPS. Copy to /etc/systemd/system/ros-hud.service
+[Unit]
+Description=Robot live view relay
+After=network.target
+
+[Service]
+User=ros-hud
+WorkingDirectory=/opt/ros-hud
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/ros-hud/venv/bin/python relay.py --config /opt/ros-hud/config.vps.json --host 127.0.0.1 --port 8088
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

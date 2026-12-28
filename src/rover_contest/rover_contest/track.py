@@ -24,6 +24,13 @@ def world_points(points, pose):
     return np.asarray(points) @ rotation + pose[:2]
 
 
+def local_points(points, pose):
+    """The opposite of world_points: many points seen from the pose."""
+    h = pose[2]
+    rotation = np.array([[cos(h), -sin(h)], [sin(h), cos(h)]])
+    return (np.asarray(points) - np.asarray(pose[:2])) @ rotation
+
+
 def smooth_path(anchors):
     """Sample a Catmull–Rom spline so pursuit also works between sparse anchors."""
     anchors = np.asarray(anchors, dtype=float)

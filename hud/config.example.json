@@ -1,0 +1,6 @@
+{
+  "viewer_passcode": "CHANGE_ME",
+  "robot_token": "CHANGE_ME",
+  "public_origin": "",
+  "relay_url": "ws://127.0.0.1:8088/robot"
+}
