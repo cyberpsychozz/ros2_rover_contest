@@ -23,6 +23,7 @@ the soundboard need the owner's cookie. If phone, internet, relay or `remote.py`
 | `wsclient.py` | Small WebSocket client, standard library only |
 | `make_config.py` | Creates config files with random secrets |
 | `static/` | The pages: `/` for everybody and `/drive` for the owner share `app.js`; `/util` has all numbers; `keys/` are the soundboard pictures |
+| `static/presentation/` | The slides at `/presentation`, for everybody with the passcode. Clips, pictures and fonts are in `contents/` |
 | `tests/` | `python -m pytest tests` |
 | `tests/fake_robot/` | The real robot programs with pretend hardware in the `ros2` container: `run.sh`, then `check.py` |
 | `deploy/` | Services and install script for the robot, nginx and service for the VPS |
@@ -90,6 +91,7 @@ After new code: `systemctl --user restart robocar-remote robocar-sound`. Setting
 **Everything at once:** `/util` shows every value the robot sends, graphs, map, lidar and the lane picture. Anybody with the
 passcode can look, only the owner gets the buttons there.
 **Visitors:** `https://ros.gehrman.me/login#PASSCODE` logs in by itself, so it can go into a QR code.
+`https://ros.gehrman.me/login?presentation#PASSCODE` does the same and opens the slides.
 
 **Start/kill engine** on the owner's page plays an engine starting or dying. It changes only the sound, never the motors.
 The engine is off after power-on (`self.on` in `sound.py`, class `Engine`) and is heard only with AUDIO ON.

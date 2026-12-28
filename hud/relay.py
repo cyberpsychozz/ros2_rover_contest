@@ -39,9 +39,13 @@ LEVELS = {'master', 'engine', 'songs', 'driver', 'board'}
 ROBOT_SILENT_S = 5.0         # drop the robot connection after this much silence
 ROBOT_BUSY_S = 2.0           # a second sender is refused while the first was heard this recently
 HISTORY = 1500               # about 5 minutes at 5 messages per second
+SLIDE_FILES = {'.css', '.js', '.jpg', '.png', '.mp4', '.woff2'}
 FILES = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/live.js': 'live.js',
          '/drive': 'drive.html', '/login.js': 'login.js',
          '/util': 'util.html', '/util.js': 'util.js', '/util.css': 'util.css',
+         '/presentation': 'presentation/index.html',
+         **{f'/{p.relative_to(STATIC).as_posix()}': p.relative_to(STATIC).as_posix()                # slides and their files
+            for p in (STATIC / 'presentation').rglob('*.*') if p.suffix in SLIDE_FILES},
          **{f'/keys/{p.name}': f'keys/{p.name}' for p in (STATIC / 'keys').glob('*.webp')}}     # soundboard pictures
 OPEN = {'/login', '/login.js', '/owner', '/robot', '/video', '/commands'}   # these check for themselves
 
@@ -241,9 +245,12 @@ class Relay:
         return request.headers.get('Origin') == expected
 
     async def login_page(self, request: web.Request) -> web.StreamResponse:
+        slides = 'presentation' in request.query     # came from /presentation: go back there afterwards
         if self.logged_in(request):
-            raise web.HTTPFound('/')
+            raise web.HTTPFound('/presentation' if slides else '/')
         html = (STATIC / 'login.html').read_text(encoding='utf-8')
+        if slides:
+            html = html.replace('action="/login"', 'action="/login?presentation"')
         note = 'Wrong passcode.' if 'wrong' in request.query else ''
         return web.Response(text=html.replace('<!--NOTE-->', note), content_type='text/html')
 
@@ -253,11 +260,12 @@ class Relay:
         address = self.client_address(request)
         if self.limit.blocked(address):
             raise web.HTTPTooManyRequests(text='Too many wrong passcodes. Wait a minute.')
+        slides = 'presentation' in request.query
         passcode = (await request.post()).get('passcode')
         if not isinstance(passcode, str) or not same(passcode.strip(), self.config['viewer_passcode']):
             self.limit.failed(address)
-            raise web.HTTPFound('/login?wrong')
-        response = web.HTTPFound('/')
+            raise web.HTTPFound('/login?wrong&presentation' if slides else '/login?wrong')
+        response = web.HTTPFound('/presentation' if slides else '/')
         self.set_cookie(response, COOKIE, SESSION_S)
         raise response
 
@@ -558,6 +566,8 @@ def make_app(config: dict) -> web.Application:
     async def guard(request: web.Request, handler):
         """Everything needs the passcode, except the login page and the robot (own token)."""
         if request.path not in OPEN and not relay.logged_in(request):
+            if request.path == '/presentation':
+                raise web.HTTPFound('/login?presentation')
             if request.path in ('/', '/util'):
                 raise web.HTTPFound('/login')
             raise web.HTTPUnauthorized(text='log in first')

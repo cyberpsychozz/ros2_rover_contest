@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>AutoRace 2026: защита проекта</title>
+  <link rel="stylesheet" href="/presentation/presentation.css">
+  <script src="/presentation/presentation.js" defer></script>
+</head>
+<body>
+<div id="stage">
+<section id="cover" class="dark" lang="ru" data-transition="fade">
+<img style="position:absolute;left:0;top:0;width:1920px;height:1080px;object-fit:cover" src="/presentation/contents/cover.jpg" alt="Наш робот в тюнинге: вид спереди, сбоку и сзади, в неоновых рамках">
+<h1 class="neon">AUTORACE 2026 <span style="color:#C95BE0">//</span> <span style="color:#5BD0E6">ЗАЩИТА ПРОЕКТА</span></h1>
+<p class="sub" style="position:absolute;left:66px;top:206px;width:1788px;font-size:36px">Автономный robocar: роли в команде и алгоритмы для каждой миссии трассы</p>
+<p class="tag" style="left:219px">СПЕРЕДИ</p><p class="tag" style="left:820px">СБОКУ</p><p class="tag" style="left:1421px">СЗАДИ</p>
+<p class="sub" style="position:absolute;left:66px;top:996px;width:1788px;text-align:center;font-size:30px">Робототехника на ROS 2 · 28 декабря 2026</p>
+</section>
+<section id="robot" lang="ru" data-transition="fade">
+<p class="eyebrow">Устройство робота</p>
+<h2>Общая схема</h2>
+<div class="chain">
+<div class="box">
+<h3>Датчики</h3>
+<p class="body"><b>Камера</b> 640×480, видит разметку, цвета и флажок</p>
+<p class="body"><b>Лидар</b> RPLIDAR C1, видит предметы выше 15,6 см</p>
+<p class="body"><b>Энкодеры колёс</b> считают пройденный путь</p>
+</div>
+<x-connector class="arr" head="end"></x-connector>
+<div class="box main">
+<h3>Orange Pi 5 · ROS 2</h3>
+<p class="mono name">lane_follower</p>
+<p>20 раз в секунду выбирает скорость и поворот</p>
+<p class="mono name">mavlink_bridge</p>
+<p>переводит их в команды для Pixhawk и возвращает одометрию</p>
+</div>
+<x-connector class="arr" head="end"></x-connector>
+<div class="box">
+<h3>Pixhawk и моторы</h3>
+<p class="body"><b>Pixhawk</b> с ArduPilot Rover управляет тягой</p>
+<p class="body"><b>Два ведущих колеса</b> поворачивают за счёт разной скорости</p>
+<p class="body"><b>Сзади</b> пассивное омниколесо</p>
+</div>
+</div>
+</section>
+<section id="team" lang="ru" data-transition="fade">
+<p class="eyebrow">Команда</p>
+<h2>Пять человек, пять компонентов</h2>
+<div class="people">
+<div class="person"><img class="face" src="/presentation/contents/claude.png" width="90" height="90" alt="Логотип Claude"><h3 class="who">Opus 5.6</h3><p class="role">Восприятие</p><p class="body">Что робот видит камерой</p></div>
+<div class="person"><img class="face" src="/presentation/contents/openai.png" width="90" height="90" alt="Логотип OpenAI"><h3 class="who">Astra 6.3</h3><p class="role">Лидар и препятствия</p><p class="body">Что мешает проехать</p></div>
+<div class="person"><img class="face" src="/presentation/contents/grok.png" width="90" height="90" alt="Логотип Grok"><h3 class="who">Grok 4.7</h3><p class="role">Управление и железо</p><p class="body">Как робот едет</p></div>
+<div class="person"><img class="face" src="/presentation/contents/kimi.png" width="90" height="90" alt="Логотип Kimi"><h3 class="who">Kimi K3.2 Flash</h3><p class="role">Стейт-машина</p><p class="body">Что робот делает сейчас</p></div>
+<div class="person"><img class="face" src="/presentation/contents/qwen.png" width="90" height="90" alt="Логотип Qwen"><h3 class="who">Qwen4-Max</h3><p class="role">Безопасность и тесты</p><p class="body">Откуда мы знаем, что всё работает</p></div>
+</div>
+</section>
+<section id="vision" lang="ru" data-transition="fade">
+<p class="eyebrow">Участок 1 · Роль 1: восприятие</p>
+<h2>Старт и торможение</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>Светофор</h3><p class="body">Ищем в левой части кадра зелёное пятно размером с лампу. Три кадра подряд, и едем.</p></div>
+<div class="step"><h3>Полоса</h3><p class="body">Находим жёлтую и белую линии по цвету (HSV). Зелёные точки: середина, по ней рулим.</p></div>
+<div class="step"><h3>Зона торможения</h3><p class="body">Камера меряет расстояние до последней жёлтой полосы, колёса отсчитывают остаток. Стоим 1,8 с.</p></div>
+</div>
+<div class="shot">
+<video muted loop playsinline preload="none" aria-label="Кадр с камеры робота на старте: зелёная рамка на лампе светофора, выделены линии и полоса" poster="/presentation/contents/r1.jpg" src="/presentation/contents/r1.mp4"></video>
+</div>
+</div>
+</section>
+<section id="lidar" lang="ru" data-transition="fade">
+<p class="eyebrow">Участок 2 · Роль 2: лидар и препятствия</p>
+<h2>Стройка</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>Где блок</h3><p class="body">Лидар находит блок и расстояние до него: красная рамка на видео.</p></div>
+<div class="step"><h3>Где проезд</h3><p class="body">Полоса с камеры минус блок с лидара. Едем в тот проезд, куда робот помещается.</p></div>
+<div class="step"><h3>Если блок закрыл линии</h3><p class="body">Помним, где была полоса, ещё 70 см пути.</p></div>
+</div>
+<div class="shot">
+<video muted loop playsinline preload="none" aria-label="Вид с камеры робота: блоки в красных рамках с расстоянием, зелёная линия ведёт в проезд" poster="/presentation/contents/r2.jpg" src="/presentation/contents/r2.mp4"></video>
+</div>
+</div>
+</section>
+<section id="control" lang="ru" data-transition="fade">
+<p class="eyebrow">Участок 3 · Роль 3: управление и железо</p>
+<h2>Парковка</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>Какая клетка свободна</h3><p class="body">Лидар считает точки в обеих. На видео 31 в первой и 0 во второй.</p></div>
+<div class="step"><h3>Заезд</h3><p class="body">Четверть круга радиусом 20 см, потом прямо до середины клетки.</p></div>
+<div class="step"><h3>Стоянка и выезд</h3><p class="body">Стоим 2,5 с и возвращаемся задним ходом тем же путём.</p></div>
+</div>
+<div class="shot">
+<video muted loop playsinline preload="none" aria-label="Вид с камеры робота в синей парковочной клетке, подписи: первая клетка занята, едем во вторую" poster="/presentation/contents/r3.jpg" src="/presentation/contents/r3.mp4"></video>
+</div>
+</div>
+</section>
+<section id="states" lang="ru" data-transition="fade">
+<p class="eyebrow">Участок 4 · Роль 4: стейт-машина</p>
+<h2>Шлагбаум</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>Подъезжаем</h3><p class="body">Камера видит стоп-линию и красно-белый флажок. Встаём за 12 см до линии.</p></div>
+<div class="step"><h3>Ждём</h3><p class="body">Стоим, пока видна стрела. Едем, когда её нет 1 с и 5 кадров подряд.</p></div>
+<div class="step"><h3>Один этап за раз</h3><p class="body">Так устроен весь заезд. Станцию не нашли: записали ошибку и едем к следующей.</p></div>
+</div>
+<div class="shot">
+<video muted loop playsinline preload="none" aria-label="Вид с камеры: оранжевая черта на стоп-линии, красная рамка вокруг флажка опущенной стрелы" poster="/presentation/contents/r4.jpg" src="/presentation/contents/r4.mp4"></video>
+</div>
+</div>
+</section>
+<section id="safety" lang="ru" data-transition="fade">
+<p class="eyebrow">Участок 5 · Роль 5: безопасность и тесты</p>
+<h2>Финиш</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>Препятствие впереди</h3><p class="body">На финише стоял чужой робот. Лидар его увидел, скорость ноль. Путь свободен 1 с, и едем дальше.</p></div>
+<div class="step"><h3>Защита линий и сбоев</h3><p class="body">Путь колёс считаем на 30 см вперёд. Нет свежих данных или полосы: стоп.</p></div>
+<div class="step"><h3>Записи и тесты</h3><p class="body">Каждый заезд пишет кадры, лидар и телеметрию. В коде 204 автотеста.</p></div>
+</div>
+<div class="shot">
+<video muted loop playsinline preload="none" aria-label="Вид с камеры перед финишем: чужой робот впереди, подпись «препятствие»" poster="/presentation/contents/r5.jpg" src="/presentation/contents/r5.mp4"></video>
+</div>
+</div>
+</section>
+<section id="live" class="dark" lang="ru" data-transition="fade">
+<div class="livebox">
+<div class="livetext">
+<p class="eyebrow">Прямой эфир</p>
+<h2 style="font-size:88px">Смотрите заезд глазами робота</h2>
+<p class="mono" style="font-size:44px;font-weight:600;color:#F4BE2A;margin-top:56px">ros.gehrman.me</p>
+<p class="sub" style="font-size:32px;margin-top:16px">Код: autoros2026</p>
+</div>
+<div class="qr"><svg width="592" height="592" viewBox="0 0 37 37" aria-label="QR-код со ссылкой https://ros.gehrman.me/login#autoros2026"><path d="M4 4h7v1h-7zM12 4h1v1h-1zM14 4h3v1h-3zM18 4h1v1h-1zM21 4h3v1h-3zM26 4h7v1h-7zM4 5h1v1h-1zM10 5h1v1h-1zM12 5h3v1h-3zM17 5h2v1h-2zM20 5h1v1h-1zM22 5h1v1h-1zM26 5h1v1h-1zM32 5h1v1h-1zM4 6h1v1h-1zM6 6h3v1h-3zM10 6h1v1h-1zM13 6h2v1h-2zM17 6h1v1h-1zM19 6h2v1h-2zM22 6h3v1h-3zM26 6h1v1h-1zM28 6h3v1h-3zM32 6h1v1h-1zM4 7h1v1h-1zM6 7h3v1h-3zM10 7h1v1h-1zM12 7h1v1h-1zM14 7h4v1h-4zM19 7h3v1h-3zM26 7h1v1h-1zM28 7h3v1h-3zM32 7h1v1h-1zM4 8h1v1h-1zM6 8h3v1h-3zM10 8h1v1h-1zM13 8h4v1h-4zM19 8h2v1h-2zM23 8h1v1h-1zM26 8h1v1h-1zM28 8h3v1h-3zM32 8h1v1h-1zM4 9h1v1h-1zM10 9h1v1h-1zM15 9h3v1h-3zM22 9h3v1h-3zM26 9h1v1h-1zM32 9h1v1h-1zM4 10h7v1h-7zM12 10h1v1h-1zM14 10h1v1h-1zM16 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM26 10h7v1h-7zM12 11h1v1h-1zM14 11h3v1h-3zM18 11h4v1h-4zM4 12h1v1h-1zM6 12h2v1h-2zM9 12h3v1h-3zM13 12h1v1h-1zM19 12h4v1h-4zM26 12h1v1h-1zM29 12h1v1h-1zM31 12h2v1h-2zM5 13h2v1h-2zM9 13h1v1h-1zM11 13h6v1h-6zM18 13h1v1h-1zM20 13h9v1h-9zM32 13h1v1h-1zM6 14h1v1h-1zM8 14h4v1h-4zM13 14h6v1h-6zM22 14h1v1h-1zM24 14h2v1h-2zM27 14h2v1h-2zM30 14h2v1h-2zM5 15h1v1h-1zM7 15h3v1h-3zM12 15h1v1h-1zM14 15h2v1h-2zM17 15h1v1h-1zM19 15h2v1h-2zM22 15h1v1h-1zM24 15h2v1h-2zM27 15h2v1h-2zM32 15h1v1h-1zM4 16h1v1h-1zM9 16h2v1h-2zM12 16h2v1h-2zM15 16h1v1h-1zM17 16h1v1h-1zM19 16h3v1h-3zM23 16h1v1h-1zM29 16h2v1h-2zM4 17h2v1h-2zM7 17h1v1h-1zM9 17h1v1h-1zM13 17h2v1h-2zM19 17h3v1h-3zM23 17h2v1h-2zM26 17h2v1h-2zM30 17h3v1h-3zM5 18h2v1h-2zM10 18h7v1h-7zM18 18h1v1h-1zM21 18h3v1h-3zM25 18h4v1h-4zM30 18h3v1h-3zM5 19h3v1h-3zM9 19h1v1h-1zM12 19h2v1h-2zM15 19h1v1h-1zM20 19h1v1h-1zM23 19h2v1h-2zM28 19h1v1h-1zM31 19h1v1h-1zM4 20h2v1h-2zM7 20h1v1h-1zM9 20h6v1h-6zM18 20h2v1h-2zM22 20h4v1h-4zM28 20h2v1h-2zM31 20h1v1h-1zM5 21h1v1h-1zM7 21h3v1h-3zM13 21h1v1h-1zM16 21h2v1h-2zM19 21h1v1h-1zM21 21h1v1h-1zM24 21h1v1h-1zM27 21h1v1h-1zM29 21h3v1h-3zM4 22h1v1h-1zM6 22h2v1h-2zM10 22h4v1h-4zM15 22h1v1h-1zM19 22h1v1h-1zM22 22h1v1h-1zM24 22h4v1h-4zM30 22h1v1h-1zM8 23h1v1h-1zM15 23h1v1h-1zM18 23h1v1h-1zM20 23h3v1h-3zM24 23h1v1h-1zM28 23h1v1h-1zM30 23h1v1h-1zM5 24h1v1h-1zM7 24h2v1h-2zM10 24h5v1h-5zM16 24h2v1h-2zM21 24h10v1h-10zM12 25h2v1h-2zM15 25h1v1h-1zM17 25h1v1h-1zM20 25h3v1h-3zM24 25h1v1h-1zM28 25h5v1h-5zM4 26h7v1h-7zM12 26h2v1h-2zM15 26h3v1h-3zM20 26h1v1h-1zM22 26h3v1h-3zM26 26h1v1h-1zM28 26h2v1h-2zM31 26h1v1h-1zM4 27h1v1h-1zM10 27h1v1h-1zM12 27h3v1h-3zM16 27h1v1h-1zM24 27h1v1h-1zM28 27h2v1h-2zM32 27h1v1h-1zM4 28h1v1h-1zM6 28h3v1h-3zM10 28h1v1h-1zM13 28h2v1h-2zM16 28h1v1h-1zM18 28h5v1h-5zM24 28h5v1h-5zM30 28h3v1h-3zM4 29h1v1h-1zM6 29h3v1h-3zM10 29h1v1h-1zM12 29h1v1h-1zM15 29h1v1h-1zM18 29h4v1h-4zM23 29h3v1h-3zM27 29h3v1h-3zM32 29h1v1h-1zM4 30h1v1h-1zM6 30h3v1h-3zM10 30h1v1h-1zM12 30h5v1h-5zM18 30h1v1h-1zM21 30h1v1h-1zM24 30h2v1h-2zM27 30h1v1h-1zM30 30h1v1h-1zM32 30h1v1h-1zM4 31h1v1h-1zM10 31h1v1h-1zM14 31h1v1h-1zM16 31h2v1h-2zM19 31h1v1h-1zM24 31h2v1h-2zM29 31h1v1h-1zM31 31h1v1h-1zM4 32h7v1h-7zM12 32h2v1h-2zM17 32h2v1h-2zM22 32h3v1h-3zM26 32h2v1h-2zM29 32h1v1h-1zM31 32h1v1h-1z" fill="#121C2E" shape-rendering="crispEdges"/></svg></div>
+</div>
+</section>
+<section id="b-nodes" lang="ru">
+<p class="eyebrow">Запасной слайд · Архитектура</p>
+<h2>Узлы, топики и запуск</h2>
+<table class="after">
+<tr><th style="width:30%">Топик</th><th style="width:27%">Кто публикует</th><th>Кому и зачем</th></tr>
+<tr><td><b>/camera/image_raw</b></td><td>v4l2_camera</td><td>lane_follower: разметка, светофор, метки</td></tr>
+<tr><td><b>/scan</b></td><td>драйвер RPLIDAR C1</td><td>lane_follower: блоки, парковка, стрела</td></tr>
+<tr><td><b>/odom</b></td><td>mavlink_bridge</td><td>lane_follower: пройденный путь и скорость</td></tr>
+<tr><td><b>/cmd_vel</b> (TwistStamped)</td><td>lane_follower</td><td>mavlink_bridge: скорость и поворот</td></tr>
+<tr><td><b>/mavlink/status</b></td><td>mavlink_bridge</td><td>lane_follower: включено ли управление</td></tr>
+<tr><td><b>/lane/status</b></td><td>lane_follower</td><td>запись заезда и страница эфира: этап и причина остановки</td></tr>
+</table>
+<div class="cmd"><p class="mono">tools/start_robot.sh --race</p><p class="body">подготовить заезд, моторы выключены</p></div>
+<div class="cmd"><p class="mono">tools/start_robot.sh --go race</p><p class="body">включить управление и ждать зелёный</p></div>
+</section>
+<section id="b-states" lang="ru">
+<p class="eyebrow">Запасной слайд · Стейт-машина</p>
+<h2>Все этапы заезда</h2>
+<table class="after">
+<tr><th style="width:22%">Этап</th><th style="width:42%">Когда идём дальше</th><th>Если не получилось</th></tr>
+<tr><td><b>wait_green</b></td><td>зелёный в 3 кадрах подряд</td><td>ждёт без ограничения</td></tr>
+<tr><td><b>start_and_brake</b></td><td>закончилась стоянка 1,8 с</td><td>через 3,8 м идёт дальше</td></tr>
+<tr><td><b>blocks</b></td><td>пройдены три блока</td><td>через 8,2 м или 90 с идёт дальше</td></tr>
+<tr><td><b>seek_parking</b></td><td>найдена свободная клетка</td><td>через 4,2 м идёт дальше</td></tr>
+<tr><td><b>parking</b></td><td>постоял 2,5 с и выехал</td><td>через 50 с возвращается в полосу</td></tr>
+<tr><td><b>gate_approach</b></td><td>встал перед стоп-линией</td><td>через 9,0 м идёт дальше</td></tr>
+<tr><td><b>gate_wait</b></td><td>стрелы нет 1 с и 5 кадров</td><td>пока флажок внизу, стоит</td></tr>
+<tr><td><b>finish</b></td><td>ось за квадратами финиша</td><td>остановка по пройденному пути</td></tr>
+</table>
+</section>
+<section id="b-steer" class="tight" lang="ru">
+<p class="eyebrow">Запасной слайд · Управление</p>
+<h2>Как считаем поворот и скорость</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>Ошибка e, от −1 до 1</h3><p class="body">Насколько середина полосы сдвинута от центра кадра. Плюс: полоса левее.</p></div>
+<div class="step"><h3>Поворот: ПД-регулятор</h3><p class="formula">ω = 1,40·e + 0,18·Δe/Δt</p><p class="body">Не больше 0,85 рад/с. Интегральная часть выключена: ki = 0.</p></div>
+<div class="step"><h3>Скорость</h3><p class="formula">v = 0,34·(1 − 1,85·e²)</p><p class="body">Не меньше 0,10 м/с. На прямой после старта до 0,42 м/с.</p></div>
+</div>
+<div class="plot">
+<svg style="position:absolute;left:0;top:0" width="860" height="560" viewBox="0 0 860 560" aria-label="График скорости от ошибки: 0,34 м/с при нулевой ошибке, плавно падает до 0,10 м/с при ошибке около 0,62 и дальше не меняется">
+<path d="M100 40V460H820" fill="none" stroke="#46536B" stroke-width="3"/>
+<path d="M100 103H820M100 355H820" stroke="#D5D1C4" stroke-width="2" stroke-dasharray="8 8"/>
+<path d="M100 103Q316 103 533 355H800" fill="none" stroke="#C94F0E" stroke-width="8" stroke-linejoin="round"/>
+</svg>
+<p class="lab" style="left:20px;top:86px">0,34</p><p class="lab" style="left:20px;top:338px">0,10</p>
+<p class="lab" style="left:120px;top:32px">скорость, м/с</p>
+<p class="lab" style="left:92px;top:474px">0</p><p class="lab" style="left:505px;top:474px">0,62</p><p class="lab" style="left:660px;top:474px">ошибка |e|</p>
+</div>
+</div>
+</section>
+<section id="b-gap" class="tight" lang="ru">
+<p class="eyebrow">Запасной слайд · Лидар</p>
+<h2>Как выбираем сторону объезда</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>1. Считаем проезды</h3><p class="body">Полоса 65 см. Пример: блок 18 см в 2 см от белой линии. Слева остаётся 45 см.</p></div>
+<div class="step"><h3>2. Помещаемся ли?</h3><p class="body">Нужно 26 см: робот 22 см и запас по 2 см с каждой стороны.</p></div>
+<div class="step"><h3>3. Куда целимся</h3><p class="body">Середина проезда, но не дальше 9 см от блока до борта робота.</p></div>
+<div class="step"><h3>4. Проезда нет</h3><p class="body">Отъезжаем назад на 12 см и смотрим снова, до шести раз.</p></div>
+</div>
+<div class="plot">
+<svg style="position:absolute;left:0;top:0" width="860" height="620" viewBox="0 0 860 620" aria-label="Вид сверху: полоса между жёлтой и белой линиями, блок справа, робот объезжает его слева">
+<rect x="170" y="0" width="520" height="620" fill="#1E2C47"/>
+<rect x="150" y="0" width="20" height="620" fill="#F4BE2A"/><rect x="690" y="0" width="20" height="620" fill="#FBFAF5" stroke="#B5B1A4" stroke-width="2"/>
+<rect x="530" y="150" width="144" height="68" fill="#F0813A"/>
+<path d="M170 120H530M170 108V132M530 108V132" stroke="#5BD66B" stroke-width="4" fill="none"/>
+<path d="M370 360V190M370 172L356 200H384Z" stroke="#5BD66B" stroke-width="6" fill="#5BD66B"/>
+<rect x="282" y="370" width="176" height="223" rx="16" fill="#F5F3EC"/>
+</svg>
+<p class="lab" style="left:310px;top:66px;color:#F5F3EC;font-weight:600">45 см</p>
+<p class="lab" style="left:562px;top:167px;font-weight:600">блок</p>
+<p class="lab" style="left:328px;top:464px;font-weight:600">робот</p>
+</div>
+</div>
+</section>
+<section id="b-blocks" class="tight" lang="ru">
+<p class="eyebrow">Запасной слайд · Объезд блоков</p>
+<h2>Как проходим все три блока</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>1. Находим блок</h3><p class="body">Лидар видит группу точек между линиями. Верим после трёх сканов подряд.</p></div>
+<div class="step"><h3>2. Строим путь</h3><p class="body">За 25 см до блока уходим с середины к проезду, после последнего возвращаемся.</p></div>
+<div class="step"><h3>3. Рулим</h3><p class="body">Целимся в точку пути на 18 см впереди. Скорость до 17 см/с.</p></div>
+<div class="step"><h3>4. Проверяем</h3><p class="body">Поворот заденет блок? Берём ближайший безопасный. Блок пройден, когда его миновал задний борт.</p></div>
+</div>
+<div class="plot">
+<svg style="position:absolute;left:0;top:0" width="860" height="620" viewBox="0 0 860 620" aria-label="Вид сверху: робот едет слева направо, путь огибает три блока по очереди">
+<rect x="0" y="170" width="860" height="292" fill="#1E2C47"/><rect x="0" y="156" width="860" height="14" fill="#F4BE2A"/><rect x="0" y="462" width="860" height="14" fill="#FBFAF5" stroke="#B5B1A4" stroke-width="2"/><rect x="270" y="370" width="38" height="81" fill="#F0813A"/><rect x="470" y="181" width="38" height="81" fill="#F0813A"/><rect x="670" y="370" width="38" height="81" fill="#F0813A"/><path d="M160 316H180L250 280H320L450 352H520L650 280H720L835 316" stroke="#5BD66B" stroke-width="7" stroke-linejoin="round" fill="none"/><path d="M832 300L856 316L832 332Z" fill="#5BD66B"/><rect x="24" y="266" width="126" height="99" rx="12" fill="#F5F3EC"/><path d="M124 296L142 315L124 334Z" fill="#17233A"/>
+</svg>
+<p class="lab" style="left:254px;top:488px;font-weight:600">блок 1</p><p class="lab" style="left:454px;top:112px;font-weight:600">блок 2</p><p class="lab" style="left:654px;top:488px;font-weight:600">блок 3</p><p class="lab" style="left:330px;top:232px;font-weight:600;color:#5BD66B">путь</p><p class="lab" style="left:12px;top:112px;font-weight:400">жёлтая линия</p><p class="lab" style="left:12px;top:488px;font-weight:400">белая линия</p>
+</div>
+</div>
+</section>
+<section id="b-park" class="tight" lang="ru">
+<p class="eyebrow">Запасной слайд · Парковка</p>
+<h2>Как робот паркуется</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>1. Находим клетки</h3><p class="body">Синее поле слева от полосы и белая черта между клетками. Три кадра должны совпасть.</p></div>
+<div class="step"><h3>2. Выбираем свободную</h3><p class="body">5 точек лидара и больше: клетка занята. Нужны 4 скана подряд с одним ответом.</p></div>
+<div class="step"><h3>3. Заезжаем</h3><p class="body">Дуга радиусом 20 см, потом прямо. Скорость до 16 см/с, камера уточняет середину клетки.</p></div>
+<div class="step"><h3>4. Стоим и выезжаем</h3><p class="body">2,5 с на месте, затем задним ходом тем же путём. Лидар следит, свободно ли сзади.</p></div>
+</div>
+<div class="plot">
+<svg style="position:absolute;left:0;top:0" width="860" height="620" viewBox="0 0 860 620" aria-label="Вид сверху: две синие клетки над полосой, первая занята, робот заезжает по дуге во вторую">
+<rect x="0" y="340" width="860" height="260" fill="#1E2C47"/><rect x="336" y="22" width="424" height="272" fill="#2457B5" stroke="#FBFAF5" stroke-width="8"/><path d="M548 22V294" stroke="#FBFAF5" stroke-width="8"/><rect x="0" y="326" width="336" height="14" fill="#F4BE2A"/><rect x="760" y="326" width="100" height="14" fill="#F4BE2A"/><rect x="0" y="600" width="860" height="14" fill="#FBFAF5" stroke="#B5B1A4" stroke-width="2"/><rect x="406.0" y="120" width="72" height="48" fill="#F0813A"/><path d="M190 470H574.0A80 80 0 0 0 654.0 390V160" stroke="#5BD66B" stroke-width="7" fill="none"/><path d="M638.0 164L654.0 138L670.0 164Z" fill="#5BD66B"/><rect x="50" y="420" width="126" height="99" rx="12" fill="#F5F3EC"/><path d="M150 450L168 469L150 488Z" fill="#17233A"/>
+</svg>
+<p class="lab" style="left:374.0px;top:186px;font-weight:600;color:#F5F3EC">занята</p><p class="lab" style="left:578.0px;top:80px;font-weight:600;color:#F5F3EC">свободна</p><p class="lab" style="left:672.0px;top:408px;font-weight:600;color:#5BD66B">дуга 20 см</p><p class="lab" style="left:210px;top:488px;font-weight:400;color:#F5F3EC">полоса</p>
+</div>
+</div>
+</section>
+<section id="b-gate" class="tight" lang="ru">
+<p class="eyebrow">Запасной слайд · Шлагбаум</p>
+<h2>Как робот ждёт шлагбаум</h2>
+<div class="cols">
+<div class="steps">
+<div class="step"><h3>1. Видим стоп-линию</h3><p class="body">Белая полоса через всю дорогу в двух кадрах подряд. Увидели флажок: едем не быстрее 22&nbsp;см/с.</p></div>
+<div class="step"><h3>2. Останавливаемся</h3><p class="body">Камера меряет расстояние, колёса отсчитывают остаток. Бампер встаёт за 12 см до линии.</p></div>
+<div class="step"><h3>3. Закрыто или нет?</h3><p class="body">Закрыто, если флажок ниже 20 см над дорогой или лидар видит стрелу в 40 см за линией.</p></div>
+<div class="step"><h3>4. Едем</h3><p class="body">Стрелы нет 1 с и 5 кадров подряд. Если её вообще не видели: после 6 с стоянки.</p></div>
+</div>
+<div class="plot">
+<svg style="position:absolute;left:0;top:0" width="860" height="620" viewBox="0 0 860 620" aria-label="Вид сверху: робот стоит перед стоп-линией, за ней поперёк полосы опущенная стрела">
+<rect x="0" y="130" width="860" height="364" fill="#1E2C47"/><rect x="0" y="116" width="860" height="14" fill="#F4BE2A"/><rect x="0" y="494" width="860" height="14" fill="#FBFAF5" stroke="#B5B1A4" stroke-width="2"/><rect x="150" y="250" width="156" height="124" rx="14" fill="#F5F3EC"/><path d="M274 290L296 312L274 334Z" fill="#17233A"/><rect x="373" y="142" width="22" height="340" fill="#FBFAF5"/><rect x="588" y="200" width="18" height="330" fill="#6B4630"/><rect x="566" y="526" width="62" height="62" rx="8" fill="#F0813A"/><rect x="574" y="200" width="46" height="22" fill="#D8352A"/><rect x="574" y="222" width="46" height="22" fill="#FBFAF5"/><rect x="574" y="244" width="46" height="22" fill="#D8352A"/><rect x="574" y="266" width="46" height="22" fill="#FBFAF5"/><rect x="574" y="288" width="46" height="22" fill="#D8352A"/><rect x="574" y="310" width="46" height="22" fill="#FBFAF5"/><path d="M306 222H373M306 208V236M373 208V236M373 420H597M373 406V434M597 406V434" stroke="#5BD66B" stroke-width="5" fill="none"/>
+</svg>
+<p class="lab" style="left:296px;top:166px;font-weight:600;color:#5BD66B">12 см</p><p class="lab" style="left:446px;top:436px;font-weight:600;color:#5BD66B">40 см</p><p class="lab" style="left:318px;top:66px;font-weight:600">стоп-линия</p><p class="lab" style="left:640px;top:250px;font-weight:600;color:#F5F3EC">флажок</p><p class="lab" style="left:644px;top:542px;font-weight:600">шлагбаум</p><p class="lab" style="left:180px;top:392px;font-weight:400;color:#F5F3EC">робот</p>
+</div>
+</div>
+</section>
+<section id="b-fail" lang="ru">
+<p class="eyebrow">Запасной слайд · Безопасность</p>
+<h2>Что будет, если что-то пропадёт</h2>
+<table class="after">
+<tr><th style="width:38%">Что случилось</th><th style="width:20%">Порог</th><th>Что делает робот</th></tr>
+<tr><td>Нет новых кадров или данных лидара</td><td>1,5 с</td><td>останавливается, ждёт свежие данные</td></tr>
+<tr><td>Не видно разметки</td><td>1,3 с</td><td>останавливается</td></tr>
+<tr><td>Нет одометрии</td><td>0,5 с</td><td>останавливается на этапах, где она нужна</td></tr>
+<tr><td>Мост не получает команд движения</td><td>0,5 с</td><td>выключает управление и просит у Pixhawk режим Hold</td></tr>
+<tr><td>Управление выключили</td><td>статус раз в 0,5 с</td><td>скорость ноль</td></tr>
+<tr><td>Впереди препятствие</td><td>с 0,6 м</td><td>тормозит заранее и ждёт, пока путь не освободится</td></tr>
+<tr><td>Станция не найдена</td><td>предел по пути</td><td>записывает пропуск и едет дальше</td></tr>
+</table>
+</section>
+<section id="b-limits" lang="ru">
+<p class="eyebrow">Запасной слайд · Честно о слабых местах</p>
+<h2>Где робот может ошибиться</h2>
+<div class="weak">
+<div class="step"><h3>Одометрия неточная</h3><p class="body">Колёса завышают путь, поэтому умножаем его на 0,75. Курс дрейфует даже на месте. Точные остановки сверяем с камерой.</p></div>
+<div class="step"><h3>Цвета зависят от света</h3><p class="body">Пороги подобраны по кадрам с нашей трассы. При другом освещении их нужно проверить заново.</p></div>
+<div class="step"><h3>Жёлтый сигнал не проверен</h3><p class="body">На реальном светофоре проверили красный и зелёный. Робот ищет только зелёный.</p></div>
+<div class="step"><h3>Финиш однажды пропустили</h3><p class="body">26 декабря перед ним стоял чужой робот. Квадраты не распознали и остановились по пройденному пути.</p></div>
+</div>
+</section>
+</div>
+</body>
+</html>

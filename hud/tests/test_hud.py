@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import re
 import socket
 import sys
 import time
@@ -324,3 +325,32 @@ def test_alignment_is_fixed_and_position_stays_raw():
         state.on_topic('mavlink', {'enabled': x < 40})  # switched off at the end
         assert state.align == expected
         assert state.message()['odom']['data'] == {'x': float(x), 'y': -99.0, 'yaw_deg': 0.0}
+
+
+# ---------- presentation ----------
+def test_presentation_needs_the_passcode_and_comes_back_after_login():
+    async def check():
+        async with Server() as server:
+            async def get(path, **headers):
+                return await server.http.get(server.url + path, allow_redirects=False, headers=headers)
+
+            assert (await get('/presentation')).headers['Location'] == '/login?presentation'
+            assert (await get('/presentation/contents/r1.mp4')).status == 401
+            assert 'action="/login?presentation"' in await (await get('/login?presentation')).text()
+
+            async def login(passcode):
+                answer = await server.http.post(server.url + '/login?presentation', data={'passcode': passcode},
+                                                allow_redirects=False, headers={'Origin': server.url})
+                return answer.headers['Location']
+            assert await login('nope') == '/login?wrong&presentation'
+            assert await login('test-passcode') == '/presentation'
+
+            page = await (await get('/presentation')).text()
+            files = set(re.findall(r'(?:src|href|poster)="(/[^"]+)"', page))
+            files |= set(re.findall(r'url\((/[^)]+)\)', await (await get('/presentation/presentation.css')).text()))
+            assert len(files) == 26
+            for path in files:
+                assert (await get(path)).status == 200, path
+            part = await get('/presentation/contents/r1.mp4', Range='bytes=0-9')    # iPhones ask for videos in parts
+            assert (part.status, part.content_type) == (206, 'video/mp4')
+    run(check())
